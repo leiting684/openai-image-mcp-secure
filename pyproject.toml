@@ -3,12 +3,14 @@ name = "openai-image-mcp"
 # Releases are versioned by their vX.Y.Z git tags, not this field. It only seeds the
 # first release; .github/scripts/release_version.py works out every later one.
 version = "0.1.0"
-description = "Local MCP server that lets Claude Code and Claude Desktop generate images with OpenAI's Image API"
+description = "Private stdio MCP server for budgeted OpenAI image generation and editing"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
+    "httpx2>=2.16.0",
+    "pywin32>=312; sys_platform == 'win32'",
     "keyring>=25.7.0",
     "mcp>=2.3.0",
     "openai>=3.51.0",

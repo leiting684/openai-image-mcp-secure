@@ -1,0 +1,13 @@
+{
+  "per_call_usd": "1.00",
+  "daily_usd": "2.00",
+  "monthly_usd": "5.00",
+  "daily_calls": 4,
+  "max_images": 1,
+  "models": [
+    "gpt-image-2.6-flare",
+    "gpt-image-1-mini"
+  ],
+  "read_dirs": [],
+  "allow_unpriced_inputs": false
+}

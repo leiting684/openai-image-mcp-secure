@@ -14,7 +14,8 @@ from typing import Any, Literal
 
 from PIL import Image as PILImage
 
-from openai_image_mcp import settings
+from openai_image_mcp import files, settings
+from .policy import Policy, PolicyError, data_dir
 
 OUTPUT_SUBFOLDER = "Claude Images"
 
@@ -59,22 +60,30 @@ def load_source_image(raw_path: str, formats: dict[str, tuple[tuple[str, ...], s
         A (filename, bytes, MIME type) tuple, the form the OpenAI SDK uploads.
     """
     allowed = ", ".join(ext for exts, _ in formats.values() for ext in exts)
-    path = Path(raw_path).expanduser()
-    if not path.is_file():
-        raise ImageRequestError(f"{raw_path} isn't a file.")
-    if path.suffix.lower() not in {ext for exts, _ in formats.values() for ext in exts}:
-        raise ImageRequestError(f"{raw_path} isn't an allowed image type ({allowed}).")
-    if path.stat().st_size > MAX_SOURCE_BYTES:
-        raise ImageRequestError(f"{raw_path} is larger than {MAX_SOURCE_BYTES // (1024 * 1024)} MB.")
-    data = path.read_bytes()
+    path = Path(raw_path)
+    policy = Policy.load()
+    roots = (*policy.read_dirs, policy.output or output_dir())
+    try:
+        with files.source_file(path, roots) as stream:
+            if path.suffix.lower() not in {ext for exts, _ in formats.values() for ext in exts}:
+                raise ImageRequestError(f"File isn't an allowed image type ({allowed}).")
+            if os.fstat(stream.fileno()).st_size > MAX_SOURCE_BYTES:
+                raise ImageRequestError("File is larger than the allowed size.")
+            data = stream.read(MAX_SOURCE_BYTES + 1)
+            if len(data) > MAX_SOURCE_BYTES:
+                raise ImageRequestError("File is larger than the allowed size.")
+    except PolicyError as err:
+        raise ImageRequestError(str(err)) from None
+    except OSError:
+        raise ImageRequestError("The supplied path isn't a file or is inaccessible.") from None
     try:
         with PILImage.open(io.BytesIO(data)) as probe:
             detected = probe.format
             probe.verify()
     except Exception as err:  # noqa: BLE001 - any decode failure means "not an image"
-        raise ImageRequestError(f"{raw_path} isn't a readable image.") from err
+        raise ImageRequestError(f"File isn't a readable image.") from err
     if detected not in formats or path.suffix.lower() not in formats[detected][0]:
-        raise ImageRequestError(f"{raw_path} isn't an allowed image type ({allowed}).")
+        raise ImageRequestError(f"File isn't an allowed image type ({allowed}).")
     return path.name, data, formats[detected][1]
 
 
@@ -85,7 +94,7 @@ class SavedImage:
 
 
 def default_output_dir() -> Path:
-    return settings.known_folder("pictures") / OUTPUT_SUBFOLDER
+    return data_dir() / OUTPUT_SUBFOLDER
 
 
 def configured_output_dir() -> tuple[Path, str]:
@@ -108,7 +117,7 @@ def configured_output_dir() -> tuple[Path, str]:
 
 def output_dir() -> Path:
     """The folder images are saved to. Read on every request, so a change applies at once."""
-    return configured_output_dir()[0]
+    return Policy.load().output or configured_output_dir()[0]
 
 
 def validate_size(size: str) -> str:
@@ -120,9 +129,9 @@ def validate_size(size: str) -> str:
     """
     if size == "auto":
         return size
-    match = re.fullmatch(r"(\d+)x(\d+)", size)
+    match = re.fullmatch(r"([0-9]{1,4})x([0-9]{1,4})", size)
     if not match:
-        raise ImageRequestError(f"Size must be 'auto' or WIDTHxHEIGHT, such as 1024x1024. Got {size!r}.")
+        raise ImageRequestError(f"Size must be 'auto' or WIDTHxHEIGHT, such as 1024x1024.")
     width, height = int(match[1]), int(match[2])
     problems = []
     if width % 16 or height % 16:
@@ -169,7 +178,7 @@ def validate_options(n: int, background: str, output_format: str) -> None:
 
 def slugify(prompt: str, max_words: int = 6) -> str:
     words = re.findall(r"[a-z0-9]+", prompt.lower())[:max_words]
-    return "-".join(words) or "image"
+    return "-".join(words)[:80] or "image"
 
 
 _SAVED_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{6}_(?P<base>.+?)(?:-v(?P<version>\d+))?$")
@@ -201,7 +210,7 @@ def unique_paths(folder: Path, label: str, extension: str, count: int, now: date
     while len(paths) < count:
         label = stem if count == 1 and suffix == 0 else f"{stem}-{suffix + 1}"
         candidate = folder / f"{label}.{extension}"
-        if not candidate.exists() and candidate not in paths:
+        if not os.path.lexists(candidate) and candidate not in paths:
             paths.append(candidate)
         suffix += 1
     return paths
@@ -242,13 +251,22 @@ def save_results(response: Any, label: str, output_format: str, folder: Path, no
     payloads = [item.b64_json for item in (response.data or []) if getattr(item, "b64_json", None)]
     if not payloads:
         raise ImageRequestError("OpenAI returned no image data.")
-    folder.mkdir(parents=True, exist_ok=True)
     extension = "jpg" if output_format == "jpeg" else output_format
+    if extension not in {"png", "jpg", "webp"}:
+        raise ImageRequestError("Unsupported output format.")
     saved = []
-    for path, payload in zip(unique_paths(folder, label, extension, len(payloads), now), payloads):
-        image_bytes = base64.b64decode(payload)
-        path.write_bytes(image_bytes)
-        saved.append(SavedImage(path=path, preview_jpeg=make_preview(image_bytes)))
+    with files.locked_directory(folder, create=True) as directory_fd:
+        paths = unique_paths(folder, label, extension, len(payloads), now)
+        for path, payload in zip(paths, payloads):
+            image_bytes = base64.b64decode(payload, validate=True)
+            preview = make_preview(image_bytes)
+            while True:
+                try:
+                    files.write_new(path, image_bytes, directory_fd)
+                    break
+                except FileExistsError:
+                    path = unique_paths(folder, label, extension, 1, now)[0]
+            saved.append(SavedImage(path=path, preview_jpeg=preview))
     return saved
 
 
@@ -264,13 +282,14 @@ def generate(
     model: str,
     folder: Path,
     now: datetime,
+    label: str | None = None,
 ) -> list[SavedImage]:
     validate_size(size)
     validate_options(n, background, output_format)
     response = client.images.generate(
         prompt=prompt, **request_options(model, size, quality, background, output_format, n)
     )
-    return save_results(response, slugify(prompt), output_format, folder, now)
+    return save_results(response, label or slugify(prompt), output_format, folder, now)
 
 
 def edit(
@@ -288,12 +307,22 @@ def edit(
     folder: Path,
     now: datetime,
     input_fidelity: str = "auto",
+    label: str | None = None,
 ) -> list[SavedImage]:
     validate_size(size)
     validate_options(n, background, output_format)
     if not image_paths:
         raise ImageRequestError("Give at least one image path to edit.")
-    sources = [load_source_image(p, SOURCE_FORMATS) for p in image_paths]
+    if len(image_paths) > 16:
+        raise ImageRequestError("Use at most 16 reference images.")
+    sources = []
+    total_bytes = 0
+    for path in image_paths:
+        source = load_source_image(path, SOURCE_FORMATS)
+        total_bytes += len(source[1])
+        if total_bytes > 100 * 1024 * 1024:
+            raise ImageRequestError("Reference images exceed the combined 100 MiB limit.")
+        sources.append(source)
     mask = load_source_image(mask_path, MASK_FORMATS) if mask_path else None
     kwargs: dict[str, Any] = {
         "prompt": prompt,
@@ -308,5 +337,5 @@ def edit(
         kwargs["input_fidelity"] = input_fidelity
     response = client.images.edit(**kwargs)
     # One source image is a revision, named after it; several are a new composition.
-    label = revision_label(Path(image_paths[0]).name) if len(image_paths) == 1 else slugify(prompt)
+    label = revision_label(Path(image_paths[0]).name) if len(image_paths) == 1 else (label or slugify(prompt))
     return save_results(response, label, output_format, folder, now)

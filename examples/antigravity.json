@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "openai-images": {
+      "command": "C:\\Tools\\openai-image-mcp-secure\\.venv\\Scripts\\openai-image-mcp.exe",
+      "args": [
+        "--client",
+        "antigravity"
+      ],
+      "timeoutSeconds": 360
+    }
+  }
+}

@@ -13,3 +13,27 @@ wheels/
 .env
 *.key
 .pytest_cache/
+
+# Private service state and operator-specific client files
+.env.*
+policy.json
+!examples/policy.json
+settings.json
+*.local.json
+*.sqlite*
+*.db
+*.db-*
+usage.lock
+*.log
+*.pem
+*.pfx
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.tiff
+*.svg
+outputs/
+artifacts/
+.uv-cache/

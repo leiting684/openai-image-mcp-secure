@@ -31,6 +31,9 @@ def set_key(
     check: bool = True,
     confirm: Callable[[str], str] = input,
 ) -> int:
+    if read_secret is getpass.getpass and not sys.stdin.isatty():
+        out("Open an interactive terminal for hidden key entry.")
+        return 1
     out("Paste your OpenAI API key and press Enter. It stays hidden while you type or paste.")
     new_key = read_secret("OpenAI API key: ").strip()
     if problem := key.key_problem(new_key):
@@ -60,7 +63,7 @@ def set_key(
     replacing = key.stored_key() is not None
     key.save_api_key(new_key)
     action = "Replaced the stored key with" if replacing else "Saved"
-    out(f"{action} {key.describe_key(new_key)} in your system's credential store.")
+    out(f"{action} a key in your system's credential store.")
     out("It takes effect on the next image request; no restart needed.")
     return 0
 
@@ -69,7 +72,7 @@ def check(out: Printer = print) -> int:
     stored = key.stored_key()
     status = 0
     if stored:
-        out(f"Key: {key.describe_key(stored)} is stored.")
+        out(f"Key: a key is stored.")
         model = _resolve_check_model(stored)
         result = key.check_api_key(stored, model)
         out(f"     {result.message}")
@@ -85,17 +88,8 @@ def check(out: Printer = print) -> int:
     if problem := settings.settings_problem():
         out(f"Warning: {problem}")
         status = 1
-    registered = apps.claude_code_registered()
-    out(
-        "Claude Code: "
-        + {None: "not installed (no `claude` command found).", True: "registered.", False: "not registered."}[registered]
-    )
-    configs = apps.desktop_config_paths()
-    if not configs:
-        out("Claude Desktop: no config file found.")
-    for path in configs:
-        has_entry = apps.SERVER_NAME in apps._read_config(path).get("mcpServers", {})
-        out(f"Claude Desktop: {'registered' if has_entry else 'not registered'} in {path}")
+    from .policy import data_dir
+    out(f"Private policy and ledger directory: {data_dir()}")
     return status
 
 
@@ -177,7 +171,12 @@ def set_folder(choice: str | None, out: Printer = print) -> int:
         settings.clear_setting("output_dir")
         out(f"Images will be saved to the default folder, {images.default_output_dir()}.")
         return 0
-    folder = resolve_folder(choice)
+    from .policy import directory, PolicyError
+    try:
+        folder = directory(str(resolve_folder(choice)))
+    except PolicyError as err:
+        out(str(err))
+        return 1
     try:
         folder.mkdir(parents=True, exist_ok=True)
         probe = folder / f".openai-image-mcp-{uuid.uuid4().hex}.tmp"
@@ -222,13 +221,14 @@ def setup(
         if set_key(out, read_secret) != 0:
             return 1
     else:
-        out(f"Key: {key.describe_key(key.stored_key())} is already stored. Run `uv run manage.py key` to replace it.")
+        out(f"Key: a key is already stored. Run `uv run manage.py key` to replace it.")
     current = images.output_dir()
     out(f"Images will be saved to {current}.")
     answer = ask("Press Enter to keep it, or type 'desktop', 'pictures', or a folder path: ").strip()
     if answer and set_folder(answer, out) != 0:
         return 1
-    return register(out)
+    out('Private server setup complete. Add the appropriate client template manually.')
+    return 0
 
 
 def uninstall(out: Printer = print, keep_key: bool = False) -> int:
@@ -261,7 +261,7 @@ def uninstall(out: Printer = print, keep_key: bool = False) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="manage.py", description="Set up and manage openai-image-mcp.")
     commands = parser.add_subparsers(dest="command", required=True, metavar="command")
-    commands.add_parser("setup", help="store your key and add the server to Claude Code and Claude Desktop")
+    commands.add_parser("setup", help="store your key and choose an image output directory")
     key_cmd = commands.add_parser("key", help="add or replace your OpenAI API key")
     key_cmd.add_argument("--no-check", action="store_true", help="save without asking OpenAI whether it works")
     commands.add_parser("check", help="test the stored key and show what's installed")
@@ -277,14 +277,24 @@ def main(argv: list[str] | None = None) -> int:
         "trigger", help="show or choose when Claude uses OpenAI: 'implicit' (on its own) or 'explicit' (only when asked)"
     )
     trigger_cmd.add_argument("mode", nargs="?")
-    commands.add_parser("register", help="add the server to Claude Code and Claude Desktop")
+
     commands.add_parser("remove-key", help="delete the stored key")
-    uninstall_cmd = commands.add_parser("uninstall", help="remove the server from both apps, and delete the key and settings")
-    uninstall_cmd.add_argument("--keep-key", action="store_true")
+
+    from . import ledger
+    from .policy import PolicyError, money
+    import logging
+    logging.disable(logging.CRITICAL)
+    reconcile = commands.add_parser("reconcile", help="settle an unresolved image call after verifying the platform bill")
+    reconcile.add_argument("request_id")
+    reconcile.add_argument("usd")
     args = parser.parse_args(argv)
 
     try:
         match args.command:
+            case "reconcile":
+                ledger.reconcile(args.request_id, money(args.usd))
+                print("Reconciled local request.")
+                return 0
             case "setup":
                 return setup()
             case "key":
@@ -299,14 +309,10 @@ def main(argv: list[str] | None = None) -> int:
                 return set_folder(args.folder)
             case "model":
                 return set_model(args.model)
-            case "register":
-                return register()
             case "remove-key":
                 print("Removed the stored key." if key.delete_api_key() else "No key was stored.")
                 return 0
-            case "uninstall":
-                return uninstall(keep_key=args.keep_key)
-    except key.MissingKeyError as err:
+    except (PolicyError, key.MissingKeyError) as err:
         print(err)
         return 1
     except openai.AuthenticationError:
@@ -314,6 +320,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except openai.APIConnectionError:
         print("Couldn't reach OpenAI. Check your internet connection and try again.")
+        return 1
+    except openai.APIError:
+        print("OpenAI request failed. Check access and connectivity.")
         return 1
     except KeyboardInterrupt:
         print("\nCancelled.")

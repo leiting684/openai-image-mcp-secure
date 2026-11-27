@@ -1,9 +1,4 @@
-"""The user's saved choices (default model, output folder), shared by both Claude apps.
-
-Stored as JSON in %APPDATA%\\openai-image-mcp\\settings.json on Windows, or
-~/.config/openai-image-mcp/settings.json elsewhere. Only `manage.py` writes it;
-the server only reads it, so nothing Claude does can change these choices.
-"""
+"""Owner preferences for model, image folder and trigger mode."""
 
 import json
 import os
@@ -14,9 +9,8 @@ from typing import Any
 def settings_path() -> Path:
     if configured := os.environ.get("OPENAI_IMAGE_MCP_SETTINGS"):
         return Path(configured)
-    base = os.environ.get("APPDATA") if os.name == "nt" else None
-    root = Path(base) if base else Path.home() / ".config"
-    return root / "openai-image-mcp" / "settings.json"
+    from .policy import data_dir
+    return data_dir() / "settings.json"
 
 
 def read_settings() -> dict[str, Any]:
@@ -66,11 +60,11 @@ def known_folder(name: str) -> Path:
         import ctypes
         from ctypes import wintypes
 
-        csidl = {"desktop": 0x0010, "pictures": 0x0027}[name]  # CSIDL_DESKTOPDIRECTORY, CSIDL_MYPICTURES
+        csidl = {"desktop": 0x0010, "pictures": 0x0027, "localappdata": 0x001c}[name]  # CSIDL_DESKTOPDIRECTORY, CSIDL_MYPICTURES
         buffer = ctypes.create_unicode_buffer(wintypes.MAX_PATH)
         if ctypes.windll.shell32.SHGetFolderPathW(None, csidl, None, 0, buffer) == 0 and buffer.value:
             return Path(buffer.value)
-    return Path.home() / {"desktop": "Desktop", "pictures": "Pictures"}[name]
+    return Path.home() / {"desktop": "Desktop", "pictures": "Pictures", "localappdata": "AppData/Local"}[name]
 
 
 TRIGGER_MODES = ("implicit", "explicit")

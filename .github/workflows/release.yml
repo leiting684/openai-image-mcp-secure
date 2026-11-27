@@ -28,6 +28,7 @@ jobs:
   prepare:
     # Merged (not just closed) pull requests from this repository only.
     if: >-
+      github.repository == 'rogadev/openai-image-mcp' &&
       github.event.pull_request.merged == true &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: windows-latest

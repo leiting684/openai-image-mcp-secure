@@ -11,7 +11,7 @@ import keyring
 import keyring.errors
 import openai
 
-KEYRING_SERVICE = "openai-image-mcp"
+KEYRING_SERVICE = "openai-image-mcp-secure"
 KEYRING_USERNAME = "api-key"
 
 SETUP_HINT = "run `uv run manage.py key` in the openai-image-mcp folder"
@@ -21,8 +21,27 @@ SETUP_HINT = "run `uv run manage.py key` in the openai-image-mcp folder"
 OPENAI_API_URL = "https://api.openai.com/v1"
 
 
-def make_client(api_key: str, timeout: float = 30) -> openai.OpenAI:
-    return openai.OpenAI(api_key=api_key, base_url=OPENAI_API_URL, timeout=timeout, max_retries=1)
+def make_client(api_key: str, timeout: float = 30, source: str | None = None) -> openai.OpenAI:
+    from . import ledger
+    import httpx2
+
+    if os.environ.get("OPENAI_CUSTOM_HEADERS"):
+        raise MissingKeyError("Remove OPENAI_CUSTOM_HEADERS before starting the private server.")
+
+    def sending(request):
+        if request.url.scheme != "https" or request.url.host != "api.openai.com" or request.url.port not in (None, 443):
+            raise RuntimeError("Destination rejected by private server.")
+        if request.method == "GET":
+            request.extensions["audit_id"] = ledger.start_lookup(source)
+
+    def received(response):
+        if audit_id := response.request.extensions.get("audit_id"):
+            ledger.end_lookup(audit_id, response.status_code)
+
+    transport = httpx2.Client(trust_env=False, follow_redirects=False, timeout=timeout,
+                              event_hooks={"request": [sending], "response": [received]})
+    return openai.OpenAI(api_key=api_key, base_url=OPENAI_API_URL, timeout=timeout,
+                         max_retries=0, http_client=transport)
 
 
 class MissingKeyError(RuntimeError):
@@ -36,7 +55,7 @@ def load_api_key() -> str:
         MissingKeyError: Neither source has a key. The message says how to store one.
     """
     try:
-        key = keyring.get_password(KEYRING_SERVICE, KEYRING_USERNAME)
+        key = _store().get_password(KEYRING_SERVICE, KEYRING_USERNAME)
     except keyring.errors.KeyringError:
         key = None
     key = key or os.environ.get("OPENAI_API_KEY")
@@ -45,10 +64,22 @@ def load_api_key() -> str:
     return key
 
 
+def _store():
+    if os.name == "nt":
+        if os.environ.get("PYTHON_KEYRING_BACKEND") == "keyring.backends.fail.Keyring":
+            from keyring.backends.fail import Keyring
+            return Keyring()
+        from keyring.backends.Windows import WinVaultKeyring
+        store = WinVaultKeyring()
+        store.persist = "local machine"
+        return store
+    return keyring.get_keyring()
+
+
 def stored_key() -> str | None:
     """Returns the key in the credential store only, ignoring the environment."""
     try:
-        return keyring.get_password(KEYRING_SERVICE, KEYRING_USERNAME)
+        return _store().get_password(KEYRING_SERVICE, KEYRING_USERNAME)
     except keyring.errors.KeyringError:
         return None
 
@@ -60,7 +91,7 @@ def delete_api_key() -> bool:
     # (api-key@openai-image-mcp) instead of replacing it, so delete until none is left.
     while True:
         try:
-            keyring.delete_password(KEYRING_SERVICE, KEYRING_USERNAME)
+            _store().delete_password(KEYRING_SERVICE, KEYRING_USERNAME)
         except keyring.errors.PasswordDeleteError:
             return removed
         removed = True
@@ -69,7 +100,7 @@ def delete_api_key() -> bool:
 def save_api_key(key: str) -> None:
     """Replaces any stored key with this one, leaving no copy of the old key behind."""
     delete_api_key()
-    keyring.set_password(KEYRING_SERVICE, KEYRING_USERNAME, key)
+    _store().set_password(KEYRING_SERVICE, KEYRING_USERNAME, key)
 
 
 def key_problem(key: str) -> str | None:

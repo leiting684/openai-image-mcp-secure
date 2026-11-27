@@ -1,3 +1,5 @@
+import json
+
 import keyring
 import keyring.errors
 import pytest
@@ -45,8 +47,17 @@ def fake_keyring(monkeypatch, tmp_path):
     previous = keyring.get_keyring()
     backend = WindowsLikeKeyring()
     keyring.set_keyring(backend)
+    from openai_image_mcp import key
+    monkeypatch.setattr(key, '_store', lambda: backend)
     monkeypatch.setenv("OPENAI_IMAGE_MCP_SETTINGS", str(tmp_path / "settings" / "settings.json"))
     monkeypatch.delenv("IMAGE_MODEL", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "local"))
+    monkeypatch.delenv("IMAGE_OUTPUT_DIR", raising=False)
+    monkeypatch.delenv("OPENAI_CUSTOM_HEADERS", raising=False)
+    from openai_image_mcp.policy import data_dir
+    data_dir().mkdir(parents=True)
+    (data_dir() / "policy.json").write_text(json.dumps({"read_dirs": [str(tmp_path)]}), "utf-8")
     yield backend
     keyring.set_keyring(previous)

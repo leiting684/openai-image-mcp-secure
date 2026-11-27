@@ -34,6 +34,8 @@ def server_env(tmp_path, **extra) -> dict[str, str]:
     # these tests never read the real key from Windows Credential Manager.
     env = {
         "PYTHON_KEYRING_BACKEND": "keyring.backends.fail.Keyring",
+        "LOCALAPPDATA": str(tmp_path / "local"),
+        "XDG_DATA_HOME": str(tmp_path / "local"),
         "IMAGE_OUTPUT_DIR": str(tmp_path),
         "OPENAI_API_KEY": "",
         "IMAGE_MODEL": "gpt-image-test",
@@ -46,14 +48,16 @@ def server_env(tmp_path, **extra) -> dict[str, str]:
 def test_server_lists_all_tools(tmp_path):
     tools, _ = anyio.run(call_server, server_env(tmp_path))
     names = {t.name for t in tools.tools}
-    assert names == {"generate_image", "edit_image", "list_image_models"}
+    assert names == {"generate_image", "edit_image", "list_image_models", "estimate_image_cost",
+                     "get_usage", "get_cost_summary", "get_budget_status"}
 
 
 def test_missing_key_returns_setup_instructions(tmp_path):
+    before = set(tmp_path.rglob("*"))
     _, result = anyio.run(call_server, server_env(tmp_path), "generate_image", {"prompt": "a cat"})
     assert result.is_error
     assert "manage.py key" in result.content[0].text
-    assert not any(tmp_path.iterdir())
+    assert set(tmp_path.rglob("*")) == before
 
 
 def test_invalid_size_is_rejected_before_calling_openai(tmp_path):
@@ -93,7 +97,7 @@ def test_image_results_link_to_the_file_and_open_only_when_asked(monkeypatch, tm
     monkeypatch.setattr(server.images, "open_in_viewer", opened.append)
     saved = fake_saved(tmp_path)
 
-    content = server._run_image_call(lambda client, model: saved, None, open_after)
+    content = server._run_image_call(lambda client, model: saved, "gpt-image-test", open_after)
 
     text = content[0]
     assert saved[0].path.as_uri() in text and "%20" in saved[0].path.as_uri()

@@ -1,0 +1,148 @@
+{
+  "verified_on": "2026-11-27",
+  "effective_at": "2026-11-27T00:00:00Z",
+  "unit": "USD per million tokens, standard direct Images API",
+  "source": "https://developers.openai.com/api/docs/pricing#image-generation",
+  "calculator": "https://developers.openai.com/api/docs/guides/image-generation#calculating-costs",
+  "calculator_asset": "https://developers.openai.com/_astro/GptImageTokenCalculator.react.ona8FVVe.js",
+  "models": {
+    "gpt-image-2.6-flare": {
+      "family": "2.6",
+      "text_in": 5,
+      "image_in": 8,
+      "image_out": 30,
+      "text_out": null
+    },
+    "gpt-image-2.6-sunburst": {
+      "family": "2.6",
+      "text_in": 5,
+      "image_in": 8,
+      "image_out": 30,
+      "text_out": null
+    },
+    "gpt-image-2.5-flare": {
+      "family": "2.5",
+      "text_in": 5,
+      "image_in": 8,
+      "image_out": 30,
+      "text_out": null
+    },
+    "gpt-image-2.5-sunburst": {
+      "family": "2.5",
+      "text_in": 5,
+      "image_in": 8,
+      "image_out": 30,
+      "text_out": null
+    },
+    "gpt-image-2.5-flare-2026-09-08": {
+      "family": "2.5",
+      "text_in": 5,
+      "image_in": 8,
+      "image_out": 30,
+      "text_out": null
+    },
+    "gpt-image-2.5-sunburst-2026-09-08": {
+      "family": "2.5",
+      "text_in": 5,
+      "image_in": 8,
+      "image_out": 30,
+      "text_out": null
+    },
+    "gpt-image-2": {
+      "family": "2",
+      "text_in": 5,
+      "image_in": 8,
+      "image_out": 30,
+      "text_out": null
+    },
+    "gpt-image-2-2026-04-21": {
+      "family": "2",
+      "text_in": 5,
+      "image_in": 8,
+      "image_out": 30,
+      "text_out": null
+    },
+    "gpt-image-1.5": {
+      "family": "1.5",
+      "text_in": 5,
+      "image_in": 8,
+      "image_out": 32,
+      "text_out": 10
+    },
+    "gpt-image-1-mini": {
+      "family": "mini",
+      "text_in": 2,
+      "image_in": 2.5,
+      "image_out": 8,
+      "text_out": null
+    }
+  },
+  "grids": {
+    "2": {
+      "low": 16,
+      "medium": 48,
+      "high": 96
+    },
+    "2.6": {
+      "low": 16,
+      "medium": 24,
+      "high": 48,
+      "xhigh": 64,
+      "max": 96
+    },
+    "2.5": {
+      "low": 16,
+      "medium": 24,
+      "high": 48,
+      "xhigh": 64,
+      "max": 96
+    }
+  },
+  "output_multipliers": {
+    "2.6": {
+      "low": 4.2,
+      "medium": 3.3
+    }
+  },
+  "sizes": [
+    "1024x1024",
+    "1024x1536",
+    "1536x1024"
+  ],
+  "legacy_output_usd": {
+    "1.5": {
+      "low": [
+        "0.009",
+        "0.013",
+        "0.013"
+      ],
+      "medium": [
+        "0.034",
+        "0.050",
+        "0.050"
+      ],
+      "high": [
+        "0.133",
+        "0.200",
+        "0.200"
+      ]
+    },
+    "mini": {
+      "low": [
+        "0.005",
+        "0.006",
+        "0.006"
+      ],
+      "medium": [
+        "0.011",
+        "0.015",
+        "0.015"
+      ],
+      "high": [
+        "0.036",
+        "0.052",
+        "0.052"
+      ]
+    }
+  }
+}
