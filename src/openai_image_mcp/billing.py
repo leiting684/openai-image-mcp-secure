@@ -38,7 +38,8 @@ class MeteredImages:
         n, size, quality = kwargs.get("n", 1), kwargs.get("size", "auto"), kwargs.get("quality", "auto")
         estimate = pricing.quote(model, size, quality, n, len(kwargs["prompt"].encode("utf-8")), operation == "edit")
         endpoint = getattr(self.client.images, operation)
-        self.request_id = ledger.admit(operation, model, size, quality, n, estimate, self.source, retry_id=self.retry_id)
+        self.request_id = ledger.admit(operation, model, size, quality, n, estimate, self.source, retry_id=self.retry_id,
+                                       key_source=getattr(self.client, "image_mcp_key_source", None))
         try:
             response = endpoint(**kwargs, extra_headers={"X-Client-Request-Id": self.request_id})
         except openai.APIError as err:

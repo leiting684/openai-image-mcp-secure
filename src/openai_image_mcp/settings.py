@@ -71,7 +71,7 @@ TRIGGER_MODES = ("implicit", "explicit")
 
 
 def trigger_mode() -> str:
-    """"implicit" (Claude uses the tool whenever an image would help) or "explicit"
+    """"implicit" (the client uses the tool whenever an image would help) or "explicit"
     (only when the user asks for an OpenAI image by name)."""
     mode = read_settings().get("trigger")
     return mode if mode in TRIGGER_MODES else "implicit"

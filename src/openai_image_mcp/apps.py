@@ -1,4 +1,4 @@
-"""Registers and unregisters the server with Claude Code and Claude Desktop."""
+"""Historical Claude integration helpers. The private CLI never registers desktop clients."""
 
 import json
 import os

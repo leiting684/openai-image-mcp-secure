@@ -1,6 +1,6 @@
 """Works out the next release version and its notes from git history.
 
-Used by .github/workflows/release.yml on every push to main.
+Standalone history helper. This repository has no automated release workflow.
 
 Rules, applied to the commits since the last vX.Y.Z tag:
 - The pull request into main carries the `release:major` label: bump major.

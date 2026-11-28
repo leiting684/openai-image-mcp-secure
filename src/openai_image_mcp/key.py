@@ -5,7 +5,8 @@ Manager, macOS Keychain, or the Secret Service on Linux), never in a file.
 """
 
 import os
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 
 import keyring
 import keyring.errors
@@ -14,14 +15,15 @@ import openai
 KEYRING_SERVICE = "openai-image-mcp-secure"
 KEYRING_USERNAME = "api-key"
 
-SETUP_HINT = "run `uv run manage.py key` in the openai-image-mcp folder"
+SETUP_HINT = "run `uv run manage.py key` in the openai-image-mcp-secure folder"
 
 # The only place the key is ever sent. Fixed here rather than read from
 # OPENAI_BASE_URL, so a changed environment can't redirect the key elsewhere.
 OPENAI_API_URL = "https://api.openai.com/v1"
 
 
-def make_client(api_key: str, timeout: float = 30, source: str | None = None) -> openai.OpenAI:
+def make_client(api_key: str, timeout: float = 30, source: str | None = None,
+                key_source: str | None = None) -> openai.OpenAI:
     from . import ledger
     import httpx2
 
@@ -32,7 +34,7 @@ def make_client(api_key: str, timeout: float = 30, source: str | None = None) ->
         if request.url.scheme != "https" or request.url.host != "api.openai.com" or request.url.port not in (None, 443):
             raise RuntimeError("Destination rejected by private server.")
         if request.method == "GET":
-            request.extensions["audit_id"] = ledger.start_lookup(source)
+            request.extensions["audit_id"] = ledger.start_lookup(source, key_source)
 
     def received(response):
         if audit_id := response.request.extensions.get("audit_id"):
@@ -40,28 +42,39 @@ def make_client(api_key: str, timeout: float = 30, source: str | None = None) ->
 
     transport = httpx2.Client(trust_env=False, follow_redirects=False, timeout=timeout,
                               event_hooks={"request": [sending], "response": [received]})
-    return openai.OpenAI(api_key=api_key, base_url=OPENAI_API_URL, timeout=timeout,
+    client = openai.OpenAI(api_key=api_key, base_url=OPENAI_API_URL, timeout=timeout,
                          max_retries=0, http_client=transport)
+    client.image_mcp_key_source = key_source
+    return client
 
 
 class MissingKeyError(RuntimeError):
-    """Raised when no API key is stored in the credential store or the environment."""
+    """No usable API credential is available."""
+
+
+class CredentialStoreError(MissingKeyError):
+    """The credential store could not complete a verified operation."""
+
+
+@dataclass(frozen=True)
+class ResolvedKey:
+    value: str = field(repr=False)
+    source: str
+
+
+def resolve_api_key() -> ResolvedKey:
+    saved = stored_key()
+    if saved:
+        return ResolvedKey(saved, "credential_store")
+    if os.environ.get("OPENAI_IMAGE_MCP_ALLOW_ENV_API_KEY") == "1":
+        env_key = os.environ.get("OPENAI_API_KEY")
+        if env_key:
+            return ResolvedKey(env_key, "environment")
+    raise MissingKeyError(f"No OpenAI API key is stored. To add one, {SETUP_HINT}.")
 
 
 def load_api_key() -> str:
-    """Returns the stored key, falling back to OPENAI_API_KEY.
-
-    Raises:
-        MissingKeyError: Neither source has a key. The message says how to store one.
-    """
-    try:
-        key = _store().get_password(KEYRING_SERVICE, KEYRING_USERNAME)
-    except keyring.errors.KeyringError:
-        key = None
-    key = key or os.environ.get("OPENAI_API_KEY")
-    if not key:
-        raise MissingKeyError(f"No OpenAI API key is stored. To add one, {SETUP_HINT}.")
-    return key
+    return resolve_api_key().value
 
 
 def _store():
@@ -69,38 +82,94 @@ def _store():
         if os.environ.get("PYTHON_KEYRING_BACKEND") == "keyring.backends.fail.Keyring":
             from keyring.backends.fail import Keyring
             return Keyring()
-        from keyring.backends.Windows import WinVaultKeyring
-        store = WinVaultKeyring()
+        from .windows_vault import SingleAccountVault
+        store = SingleAccountVault()
         store.persist = "local machine"
         return store
     return keyring.get_keyring()
 
 
-def stored_key() -> str | None:
-    """Returns the key in the credential store only, ignoring the environment."""
+@contextmanager
+def _credential_access(*, write=False):
+    from .ledger import connection_slot
+    from .policy import data_dir
+
+    root = data_dir()
     try:
-        return _store().get_password(KEYRING_SERVICE, KEYRING_USERNAME)
-    except keyring.errors.KeyringError:
-        return None
+        if write or (root / "credentials.lock").exists():
+            root.mkdir(parents=True, exist_ok=True)
+            with connection_slot(root, "credentials.lock"):
+                yield _store()
+        else:
+            yield _store()
+    except CredentialStoreError:
+        raise
+    except Exception:
+        raise CredentialStoreError(f"Credential store unavailable. Restore access, then {SETUP_HINT}.") from None
+
+
+def stored_key() -> str | None:
+    from .policy import data_dir
+
+    lock = data_dir() / "credentials.lock"
+    if not lock.exists():
+        with _credential_access() as store:
+            value = store.get_password(KEYRING_SERVICE, KEYRING_USERNAME)
+        if not lock.exists():
+            return value
+    # A first writer may have created the lock during the initial lookup.
+    with _credential_access() as store:
+        return store.get_password(KEYRING_SERVICE, KEYRING_USERNAME)
+
+
+def _remove_all(store, service):
+    removed = False
+    # Older WinVault installations may also have a username@service entry.
+    for _ in range(2):
+        if store.get_password(service, KEYRING_USERNAME) is None:
+            return removed
+        store.delete_password(service, KEYRING_USERNAME)
+        removed = True
+    if store.get_password(service, KEYRING_USERNAME) is not None:
+        raise CredentialStoreError("Credential deletion could not be verified.")
+    return removed
 
 
 def delete_api_key() -> bool:
-    """Removes the stored key. Returns whether there was one to remove."""
-    removed = False
-    # keyring's Windows backend moves an overwritten key to a second entry
-    # (api-key@openai-image-mcp) instead of replacing it, so delete until none is left.
-    while True:
-        try:
-            _store().delete_password(KEYRING_SERVICE, KEYRING_USERNAME)
-        except keyring.errors.PasswordDeleteError:
-            return removed
-        removed = True
+    with _credential_access(write=True) as store:
+        return _remove_all(store, KEYRING_SERVICE)
 
 
 def save_api_key(key: str) -> None:
-    """Replaces any stored key with this one, leaving no copy of the old key behind."""
-    delete_api_key()
-    _store().set_password(KEYRING_SERVICE, KEYRING_USERNAME, key)
+    """Replace in place, read back, then clear any historical compound entry."""
+    service, user = KEYRING_SERVICE, KEYRING_USERNAME
+    alias = f"{user}@{service}"
+    with _credential_access(write=True) as store:
+        old = store.get_password(service, user)
+        try:
+            store.set_password(service, user, key)
+            if store.get_password(service, user) != key:
+                raise CredentialStoreError("Credential verification failed.")
+            _remove_all(store, alias)
+            if store.get_password(service, user) != key:
+                raise CredentialStoreError("Primary credential verification failed.")
+        except Exception:
+            try:
+                if old is None:
+                    _remove_all(store, service)
+                else:
+                    try:
+                        restore = store.get_password(service, user) != old or store.get_password(alias, user) is not None
+                    except Exception:
+                        restore = True
+                    if restore:
+                        store.set_password(service, user, old)
+                    _remove_all(store, alias)
+                    if store.get_password(service, user) != old:
+                        raise CredentialStoreError("Restoration could not be verified.")
+            except Exception:
+                raise CredentialStoreError("Credential replacement failed and recovery could not be verified. Check the credential store before continuing.") from None
+            raise CredentialStoreError("Credential replacement failed. Previous state verified.") from None
 
 
 def key_problem(key: str) -> str | None:
@@ -144,9 +213,9 @@ class KeyCheck:
     Defaults to False so a result that forgets to set it never gets a key saved."""
 
 
-def check_api_key(key: str, model: str) -> KeyCheck:
+def check_api_key(key: str, model: str, *, key_source: str = "interactive") -> KeyCheck:
     """Asks OpenAI whether the key works and can see the image model. Costs nothing."""
-    client = make_client(key)
+    client = make_client(key, key_source=key_source)
     try:
         client.models.retrieve(model)
     except openai.AuthenticationError:

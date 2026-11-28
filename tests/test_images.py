@@ -41,7 +41,7 @@ class FakeClient:
 
 
 def call_generate(client, tmp_path, **overrides):
-    options = dict(size="auto", quality="low", background="auto", output_format="png", n=1, model="m", folder=tmp_path, now=NOW)
+    options = dict(size="auto", quality="low", background="auto", output_format="png", n=1, model="gpt-image-1.5", folder=tmp_path, now=NOW)
     options.update(overrides)
     return images.generate(client, "A red fox, watercolor!", **options)
 
@@ -94,7 +94,7 @@ def test_generate_saves_full_image_and_returns_small_preview(tmp_path):
         assert preview.format == "JPEG"
         assert max(preview.size) == images.PREVIEW_MAX_EDGE
     _, kwargs = client.images.calls[0]
-    assert kwargs == {"prompt": "A red fox, watercolor!", "model": "m", "quality": "low"}
+    assert kwargs == {"prompt": "A red fox, watercolor!", "model": "gpt-image-1.5", "quality": "low"}
 
 
 def test_multiple_images_get_numbered_names(tmp_path):
@@ -134,7 +134,7 @@ def jpeg_bytes() -> bytes:
 def call_edit(tmp_path, paths, mask_path=None, client=None):
     return images.edit(
         client or FakeClient(), "make it blue", [str(p) for p in paths], mask_path=mask_path and str(mask_path),
-        size="auto", quality="low", background="auto", output_format="png", n=1, model="m",
+        size="auto", quality="low", background="auto", output_format="png", n=1, model="gpt-image-1.5",
         folder=tmp_path / "out", now=NOW,
     )
 
@@ -200,7 +200,7 @@ def test_output_dir_priority_env_then_saved_then_default(monkeypatch, tmp_path):
 
     monkeypatch.delenv("IMAGE_OUTPUT_DIR", raising=False)
     assert images.configured_output_dir() == (images.default_output_dir(), "the built-in default")
-    assert images.default_output_dir().name == "Claude Images"
+    assert images.default_output_dir().name == "OpenAI Images"
 
     settings.save_setting("output_dir", str(tmp_path / "saved"))
     assert images.configured_output_dir() == (tmp_path / "saved", "your saved setting")

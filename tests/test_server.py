@@ -1,4 +1,4 @@
-"""Talks to the real server over stdio, the same way Claude Code and Claude Desktop do."""
+"""Talks to the real server over stdio, as a desktop client would."""
 
 import os
 import sys
@@ -30,15 +30,14 @@ async def call_server(env: dict[str, str], tool: str | None = None, arguments: d
 
 
 def server_env(tmp_path, **extra) -> dict[str, str]:
-    # PYTHON_KEYRING_BACKEND points keyring at a backend with no stored key, so
-    # these tests never read the real key from Windows Credential Manager.
+    # The failing backend keeps child processes away from the real credential store.
     env = {
         "PYTHON_KEYRING_BACKEND": "keyring.backends.fail.Keyring",
         "LOCALAPPDATA": str(tmp_path / "local"),
         "XDG_DATA_HOME": str(tmp_path / "local"),
         "IMAGE_OUTPUT_DIR": str(tmp_path),
         "OPENAI_API_KEY": "",
-        "IMAGE_MODEL": "gpt-image-test",
+        "IMAGE_MODEL": "gpt-image-2.6-flare",
         "OPENAI_IMAGE_MCP_SETTINGS": str(tmp_path / "settings.json"),
     }
     env.update(extra)
@@ -72,6 +71,7 @@ def test_load_api_key_falls_back_to_environment(monkeypatch):
     import keyring.core
 
     monkeypatch.setattr(keyring.core, "_keyring_backend", None)
+    monkeypatch.setenv("OPENAI_IMAGE_MCP_ALLOW_ENV_API_KEY", "1")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-from-env")
     assert key.load_api_key() == "sk-from-env"
     monkeypatch.setenv("OPENAI_API_KEY", "")
@@ -93,11 +93,12 @@ def test_image_results_link_to_the_file_and_open_only_when_asked(monkeypatch, tm
 
     opened = []
     monkeypatch.setattr(server, "_client", lambda: object())
-    monkeypatch.setattr(server.resolver, "resolve", lambda client, requested: "gpt-image-test")
+    monkeypatch.setattr(server.resolver, "resolve", lambda client, requested: "gpt-image-2.6-flare")
     monkeypatch.setattr(server.images, "open_in_viewer", opened.append)
     saved = fake_saved(tmp_path)
 
-    content = server._run_image_call(lambda client, model: saved, "gpt-image-test", open_after)
+    content = server._run_image_call(lambda client, model: saved, "gpt-image-2.6-flare", open_after,
+                                     server.capabilities.ImageOptions("auto", "auto", "auto", "png", 1))
 
     text = content[0]
     assert saved[0].path.as_uri() in text and "%20" in saved[0].path.as_uri()

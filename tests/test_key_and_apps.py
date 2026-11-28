@@ -225,7 +225,10 @@ def test_check_api_key_classifies_every_openai_outcome(monkeypatch, raised, ok, 
             if raised:
                 raise errors[raised]()
 
-    monkeypatch.setattr(key, "make_client", lambda api_key: type("C", (), {"models": FakeModels()})())
+    def make_client(api_key, *, key_source):
+        assert api_key == KEY_A and key_source == "interactive"
+        return type("C", (), {"models": FakeModels()})()
+    monkeypatch.setattr(key, "make_client", make_client)
     result = key.check_api_key(KEY_A, "gpt-image-test")
     assert (result.ok, result.key_valid) == (ok, key_valid)
     assert KEY_A not in result.message
@@ -285,7 +288,7 @@ def test_trigger_command_shows_sets_and_validates():
     assert settings.trigger_mode() == "implicit"
     assert admin.set_trigger("explicit", output.append) == 0
     assert settings.trigger_mode() == "explicit"
-    assert "Restart Claude Desktop" in output[-1]
+    assert "Restart the MCP client session" in output[-1]
     assert admin.set_trigger("sometimes", output.append) == 1
     assert settings.trigger_mode() == "explicit"
     admin.set_trigger(None, output.append)

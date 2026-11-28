@@ -24,6 +24,7 @@ settings.json
 *.db
 *.db-*
 usage.lock
+credentials.lock
 *.log
 *.pem
 *.pfx

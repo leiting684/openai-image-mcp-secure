@@ -39,12 +39,12 @@ def test_release_notes_group_and_strip_prefixes():
         ["feat(server): add edit tool", "fix: handle empty data", "docs: update README"],
         "v0.1.0",
         "v0.2.0",
-        "rogadev/openai-image-mcp",
+        "example/private-images",
     )
     assert "## Features\n\n- add edit tool" in notes
     assert "## Fixes\n\n- handle empty data" in notes
     assert "## Other changes\n\n- docs: update README" in notes
-    assert notes.rstrip().endswith("compare/v0.1.0...v0.2.0")
+    assert notes.rstrip().endswith("https://github.com/example/private-images/compare/v0.1.0...v0.2.0")
 
 
 def git(repo: Path, *args: str) -> str:

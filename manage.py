@@ -1,4 +1,4 @@
-"""Set up and manage openai-image-mcp. Run `uv run manage.py --help` for the commands."""
+"""Set up and manage openai-image-mcp-secure. Run `uv run manage.py --help` for the commands."""
 
 import sys
 

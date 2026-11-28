@@ -1,4 +1,4 @@
-"""Command-line setup, key management, model choice, and uninstall. Run via manage.py."""
+"""Owner commands for the private stdio service."""
 
 import argparse
 import getpass
@@ -14,13 +14,13 @@ from openai_image_mcp import apps, images, key, models, settings
 Printer = Callable[[str], None]
 
 
-def _resolve_check_model(api_key: str) -> str:
+def _resolve_check_model(api_key: str, *, key_source: str = "interactive") -> str:
     setting = models.configured_default()[0]
     if setting != models.LATEST:
         return setting
     try:
-        client = key.make_client(api_key)
-        return models.pick_latest(models.fetch_image_models(client)) or models.FALLBACK_MODEL
+        with key.make_client(api_key, key_source=key_source) as client:
+            return models.pick_latest(models.fetch_image_models(client)) or models.FALLBACK_MODEL
     except openai.APIError:
         return models.FALLBACK_MODEL
 
@@ -69,17 +69,18 @@ def set_key(
 
 
 def check(out: Printer = print) -> int:
-    stored = key.stored_key()
     status = 0
-    if stored:
-        out(f"Key: a key is stored.")
-        model = _resolve_check_model(stored)
-        result = key.check_api_key(stored, model)
-        out(f"     {result.message}")
-        status = 0 if result.ok else 1
-    else:
-        out("Key: none stored. Run `uv run manage.py key` to add one.")
+    try:
+        credential = key.resolve_api_key()
+    except key.MissingKeyError as err:
+        out(str(err))
         status = 1
+    else:
+        out(f"Key source: {credential.source}")
+        model = _resolve_check_model(credential.value, key_source=credential.source)
+        result = key.check_api_key(credential.value, model, key_source=credential.source)
+        out(result.message)
+        status = 0 if result.ok else 1
     setting, source = models.configured_default()
     out(f"Default model: {setting} (from {source}).")
     folder, folder_source = images.configured_output_dir()
@@ -94,9 +95,9 @@ def check(out: Printer = print) -> int:
 
 
 def list_models(query: str | None, out: Printer = print) -> int:
-    stored = key.load_api_key()
-    client = key.make_client(stored)
-    available = models.fetch_image_models(client)
+    credential = key.resolve_api_key()
+    with key.make_client(credential.value, key_source=credential.source) as client:
+        available = models.fetch_image_models(client)
     latest = models.pick_latest(available)
     setting, source = models.configured_default()
     out(f"Default setting: {setting} (from {source}). Newest available: {latest or 'none'}.")
@@ -113,8 +114,9 @@ def list_models(query: str | None, out: Printer = print) -> int:
 
 def set_model(model: str, out: Printer = print) -> int:
     if model != models.LATEST:
-        client = key.make_client(key.load_api_key())
-        ids = {m.id for m in models.fetch_image_models(client)}
+        credential = key.resolve_api_key()
+        with key.make_client(credential.value, key_source=credential.source) as client:
+            ids = {m.id for m in models.fetch_image_models(client)}
         if model not in ids:
             out(f"{model} isn't an image model this key can use. Run `uv run manage.py models` to see them.")
             return 1
@@ -127,6 +129,7 @@ def set_model(model: str, out: Printer = print) -> int:
 
 
 def register(out: Printer = print) -> int:
+    """Legacy Claude registration helper, excluded from the private CLI."""
     exe = apps.server_executable()
     if not exe.is_file():
         out(f"Can't find the server program at {exe}. Run `uv sync` first.")
@@ -191,7 +194,7 @@ def set_folder(choice: str | None, out: Printer = print) -> int:
 
 
 def set_trigger(mode: str | None, out: Printer = print) -> int:
-    """Shows or sets whether Claude uses the tool on its own or only when asked by name."""
+    """Shows or sets whether the client uses the tool on its own or only when asked by name."""
     current = settings.trigger_mode()
     if mode is None:
         out(f"Trigger mode: {current}. {TRIGGER_HELP[current]}")
@@ -202,13 +205,13 @@ def set_trigger(mode: str | None, out: Printer = print) -> int:
         return 1
     settings.save_setting("trigger", mode)
     out(f"Trigger mode set to {mode}. {TRIGGER_HELP[mode]}")
-    out("Restart Claude Desktop and start a new Claude Code session for this to take effect.")
+    out("Restart the MCP client session for this to take effect.")
     return 0
 
 
 TRIGGER_HELP = {
-    "implicit": "Claude uses OpenAI whenever an image would help.",
-    "explicit": "Claude uses OpenAI only when you ask for an OpenAI image by name; other visuals use Claude's own abilities.",
+    "implicit": "The client uses OpenAI whenever an image would help.",
+    "explicit": "The client uses OpenAI only when you ask for an OpenAI image by name; other visuals use the client's own abilities.",
 }
 
 
@@ -232,6 +235,7 @@ def setup(
 
 
 def uninstall(out: Printer = print, keep_key: bool = False) -> int:
+    """Legacy Claude removal helper, excluded from the private CLI."""
     result = apps.remove_from_claude_code()
     if result is None:
         out("Claude Code: not installed, skipped.")
@@ -259,12 +263,12 @@ def uninstall(out: Printer = print, keep_key: bool = False) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="manage.py", description="Set up and manage openai-image-mcp.")
+    parser = argparse.ArgumentParser(prog="manage.py", description="Set up and manage openai-image-mcp-secure.")
     commands = parser.add_subparsers(dest="command", required=True, metavar="command")
     commands.add_parser("setup", help="store your key and choose an image output directory")
     key_cmd = commands.add_parser("key", help="add or replace your OpenAI API key")
     key_cmd.add_argument("--no-check", action="store_true", help="save without asking OpenAI whether it works")
-    commands.add_parser("check", help="test the stored key and show what's installed")
+    commands.add_parser("check", help="check the active credential with OpenAI and show local settings")
     models_cmd = commands.add_parser("models", help="list the image models your key can use")
     models_cmd.add_argument("query", nargs="*", help="optional words to filter by, such as 2.5 or flare")
     model_cmd = commands.add_parser("model", help="choose the default model: 'latest' or an exact model ID")
@@ -274,7 +278,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     folder_cmd.add_argument("folder", nargs="?")
     trigger_cmd = commands.add_parser(
-        "trigger", help="show or choose when Claude uses OpenAI: 'implicit' (on its own) or 'explicit' (only when asked)"
+        "trigger", help="show or choose when the client uses OpenAI: 'implicit' (on its own) or 'explicit' (only when asked)"
     )
     trigger_cmd.add_argument("mode", nargs="?")
 

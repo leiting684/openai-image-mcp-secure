@@ -4,7 +4,7 @@
 
 ## 在 Windows 上安装
 
-在本仓库根目录运行以下命令。需要 uv 和 Python 3.12 或更高版本。安装使用上游锁定的 MCP 2.3.0 和 OpenAI Python 3.51.0。项目保留可执行文件名 `openai-image-mcp.exe`，客户端应使用本仓库虚拟环境中的绝对路径。
+在本仓库根目录运行以下命令。需要 uv。已在 Windows 的 Python 3.12、3.13 上验证。安装使用上游锁定的 MCP 2.3.0 和 OpenAI Python 3.51.0。项目保留可执行文件名 `openai-image-mcp.exe`，客户端应使用本仓库虚拟环境中的绝对路径。
 
 ```powershell
 uv sync --locked
@@ -22,7 +22,7 @@ uv sync --locked
 .\.venv\Scripts\python.exe manage.py key --no-check
 ```
 
-`--no-check` 跳过联网验钥。上游的进程环境变量 `OPENAI_API_KEY` 回退仍然可用，凭据管理器优先。需要指定归属时，官方 SDK 也识别 `OPENAI_ORG_ID` 和 `OPENAI_PROJECT_ID`。两个客户端应使用同一项目下的专用 Key。
+`--no-check` 跳过联网验钥。默认从凭据管理器读取。仅当凭据库正常且没有保存值，并且子进程显式设置 `OPENAI_IMAGE_MCP_ALLOW_ENV_API_KEY=1` 时，才读取 `OPENAI_API_KEY`。凭据库报错会终止请求。保存值始终优先。`get_usage` 的 `key_source` 字段记录实际来源。两个桌面模板都使用默认设置。需要指定归属时，官方 SDK 也识别 `OPENAI_ORG_ID` 和 `OPENAI_PROJECT_ID`。两个客户端应使用同一项目下的专用 Key。
 
 OpenAI 确认，符合资格且已领取的 Pro API 赠金覆盖绑定组织的 Images API。用量可按公开价格产生费用，再由平台抵扣赠金。赠金用完后，组织若还有购买的额度，后续请求可以继续消费。实际余额、到期日和抵扣结果以该组织的 Billing → Credit grants 为准。[官方赠金说明](https://help.openai.com/en/articles/20001626-api-credits-benefit-for-eligible-chatgpt-subscriptions)
 
@@ -41,7 +41,7 @@ if (!(Test-Path -LiteralPath $policyFile)) {
 
 示例授权单次 1 美元、每日 2 美元、每月 5 美元、每日 4 次、每次 1 张。每个获准请求独占完整单次预留，按响应 usage 结算后释放差额。日、月以 UTC 划分。客户端工具无法改变这些值。[计费、精度与对账](docs/COSTS.md)
 
-默认输出到数据目录下的 `Claude Images`。可在策略中加入 `"output_dir": "D:\\ImageStudio\\output"`，再通过 `"read_dirs": ["D:\\ImageStudio\\input"]` 授权额外的专用输入目录。输出目录也可供后续修图读取。策略中的输出目录优先于旧版 `IMAGE_OUTPUT_DIR` 和手动保存的目录设置。路径使用实际本机目录，JSON 的反斜杠写两次。
+新安装默认输出到数据目录下的 `OpenAI Images`。升级时若同一数据目录已存在 `Claude Images`，继续使用旧目录；两目录共存时也优先旧目录。切换目录请显式配置，已有图片保留原位置。可在策略中加入 `"output_dir": "D:\\ImageStudio\\output"`，再通过 `"read_dirs": ["D:\\ImageStudio\\input"]` 授权额外的专用输入目录。输出目录也可供后续修图读取。策略中的输出目录优先于旧版 `IMAGE_OUTPUT_DIR` 和手动保存的目录设置。路径使用实际本机目录，JSON 的反斜杠写两次。
 
 编辑时，参考图与蒙版的图像输入 token 在发送前通常未知。默认策略会拒绝这类编辑。所有者确认接受这项费用不确定性后，可手动设置 `"allow_unpriced_inputs": true`。此时仍需足额预留，输出与文本的可估部分仍受单次上限检查。配置每次调用重新读取。[文件权限与信任范围](SECURITY.md)
 
@@ -57,10 +57,12 @@ if (!(Test-Path -LiteralPath $policyFile)) {
 | `get_cost_summary` | 按模型和请求状态汇总费用与在途预留 | 本地 |
 | `get_budget_status` | 查看有效配置、可读目录、当日/月可用额度 | 本地 |
 
+模型可见性、支持的参数与本地价格分别核验。未收录的精确模型 ID、未知工具参数和不兼容的编辑组合会在本地拒绝。[逐模型能力表](docs/MODELS.md)
+
 两个付费工具保留原有参数，另接受可选 `request_id`。需要可靠重试的调用方应先生成 UUID，同一逻辑请求始终复用它。重复 UUID 会返回查询指引。省略 UUID 时由服务器生成。预览由客户端决定如何显示，原尺寸文件路径会随结果返回。
 
 ## 客户端接入与验收
 
 将相应模板中的 `command` 换成安装步骤得到的绝对路径。配置模板只包含启动命令、参数及已核实的客户端字段。[Antigravity 模板](examples/antigravity.json) · [Amazon Quick 模板](examples/amazon-quick.json) · [逐客户端接入与超时说明](docs/CLIENTS.md)
 
-本地测试使用合成图与内存 HTTP 响应，覆盖生成、蒙版编辑、两个独立 stdio 进程竞争同一预算、进程退出、超时重连及账本对账。真实 API、订阅抵扣及桌面 UI 的观察范围见[验收记录](docs/VERIFICATION.md)。
+本地测试使用合成图与内存 HTTP 响应，覆盖生成、蒙版编辑、两个独立 stdio 进程竞争同一预算、进程退出、超时重连及账本对账。本轮通过两套 Windows Python 和独立的真实凭据项验证。桌面 UI、真实 API 和账单抵扣仍需另行验证。[Round 2 验收记录](docs/ROUND2.md) · [第一轮记录](docs/VERIFICATION.md)

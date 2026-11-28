@@ -1,7 +1,5 @@
 [project]
 name = "openai-image-mcp"
-# Releases are versioned by their vX.Y.Z git tags, not this field. It only seeds the
-# first release; .github/scripts/release_version.py works out every later one.
 version = "0.1.0"
 description = "Private stdio MCP server for budgeted OpenAI image generation and editing"
 readme = "README.md"
@@ -27,6 +25,7 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
+    "pyyaml>=6,<7",
 ]
 
 [tool.pytest.ini_options]

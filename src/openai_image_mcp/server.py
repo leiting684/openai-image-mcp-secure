@@ -1,11 +1,9 @@
-"""MCP server exposing OpenAI image generation to Claude Code and Claude Desktop.
-
-Runs over stdio: each Claude app starts it on demand and stops it on exit.
-"""
+"""Local stdio server for OpenAI image generation and editing."""
 
 import argparse
 import logging
-from functools import wraps
+from functools import partial, wraps
+from inspect import signature
 from uuid import UUID, uuid4
 import sys
 from types import SimpleNamespace
@@ -16,10 +14,10 @@ from mcp.types import ToolAnnotations
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from openai_image_mcp import images, ledger, models, pricing, settings
+from openai_image_mcp import capabilities, images, ledger, models, pricing, settings
 from openai_image_mcp.billing import MeteredImages, api_problem
 from openai_image_mcp.policy import Policy, PolicyError, usd
-from openai_image_mcp.key import MissingKeyError, load_api_key, make_client
+from openai_image_mcp.key import MissingKeyError, resolve_api_key, make_client
 
 # Generation can take up to about two minutes for complex prompts.
 OPENAI_TIMEOUT_SECONDS = 300
@@ -41,7 +39,20 @@ EXPLICIT_RULE = (
     "want an OpenAI image."
 )
 
-server = MCPServer(
+class ImageServer(MCPServer):
+    async def call_tool(self, name, arguments, context=None):
+        # The SDK parses or discards some fields before the tool sees them.
+        image_tools = {"generate_image": generate_image, "edit_image": edit_image,
+                       "estimate_image_cost": estimate_image_cost}
+        if name in image_tools:
+            if arguments.keys() - signature(image_tools[name]).parameters.keys():
+                raise ToolError("Unrecognized image tool argument.")
+            if "n" in arguments and type(arguments["n"]) is not int:
+                raise ToolError("n must be a JSON integer.")
+        return await super().call_tool(name, arguments, context)
+
+
+server = ImageServer(
     name="openai-images",
     instructions=(
         "Generates and edits images with OpenAI's Image API. Every image is saved to the "
@@ -89,10 +100,10 @@ resolver = models.ModelResolver()
 
 def _client() -> openai.OpenAI:
     try:
-        key = load_api_key()
+        key = resolve_api_key()
     except MissingKeyError as err:
         raise ToolError(str(err)) from err
-    return make_client(key, timeout=OPENAI_TIMEOUT_SECONDS, source=CLIENT_LABEL)
+    return make_client(key.value, timeout=OPENAI_TIMEOUT_SECONDS, source=CLIENT_LABEL, key_source=key.source)
 
 
 def _to_content(saved: list[images.SavedImage], model: str, opened: bool) -> list[str | Image]:
@@ -116,29 +127,56 @@ def _openai_errors(err: Exception) -> ToolError:
     return ToolError(api_problem(err))
 
 
-def _run_image_call(call, requested_model: str | None, open_after: bool, request_id: str | None = None) -> list[str | Image]:
+def _run_image_call(call, requested_model: str | None, open_after: bool, options: capabilities.ImageOptions,
+                    request_id: str | None = None, *, prepare_inputs=None) -> list[str | Image]:
     if request_id is not None:
         try:
             request_id = str(UUID(request_id))
         except ValueError:
             raise ToolError('request_id must be a UUID.') from None
+    policy = Policy.load()
+    setting = requested_model if requested_model is not None else models.configured_default()[0]
+    options.check(None)
+    if options.n > policy.max_images:
+        raise PolicyError("Image count exceeds the owner limit.")
+    if setting != models.LATEST:
+        options.check(setting)
+        if setting not in policy.models:
+            raise PolicyError("Model is outside the owner allowlist.")
+    else:
+        eligible = [m for m in policy.models if m in capabilities.MODELS and m in pricing.CATALOG["models"]]
+        if not eligible:
+            raise PolicyError("No model matches local policy, capabilities and pricing.")
+        compatible = []
+        for candidate in eligible:
+            try:
+                options.check(candidate)
+            except images.ImageRequestError as err:
+                last_error = err
+            else:
+                compatible.append(candidate)
+        if not compatible:
+            raise last_error
+    if options.references is not None and not policy.allow_unpriced_inputs:
+        raise PolicyError("Reference input cost is unknown; owner policy blocks this edit.")
+    if setting == models.LATEST and policy.per_call == 0:
+        raise PolicyError("Paid calls are disabled. Set a local owner budget.")
+    if prepare_inputs is not None:
+        call = partial(call, inputs=prepare_inputs())
     client = _client()
     meter = MeteredImages(client, CLIENT_LABEL, request_id)
     try:
-        policy = Policy.load()
-        setting = requested_model or models.configured_default()[0]
         if setting == models.LATEST:
-            if policy.per_call == 0:
-                raise PolicyError("Paid calls are disabled. Set a local owner budget.")
             try:
-                candidates = [m for m in resolver.available(client) if m.id in policy.models and m.id in pricing.CATALOG["models"]]
+                candidates = [m for m in resolver.available(client) if m.id in compatible]
                 model = models.pick_latest(candidates)
             except openai.APIError:
-                model = next((m for m in policy.models if m in pricing.CATALOG["models"]), None)
+                model = compatible[0]
             if not model:
                 raise PolicyError("No available model matches local policy and pricing.")
         else:
             model = resolver.resolve(client, setting)
+        options.check(model)
         saved = call(SimpleNamespace(images=meter), model)
         if meter.request_id:
             meter.saved = True
@@ -194,7 +232,7 @@ def generate_image(
         request_id: Optional client-generated UUID. Reuse on retry to prevent a second paid request.
         prompt: What to draw. Be specific about subject, style, composition, and any text to render.
         size: "auto", or WIDTHxHEIGHT such as 1024x1024 (square), 1536x1024 (landscape), or
-            1024x1536 (portrait). Edges must be multiples of 16, at most 3840.
+            1024x1536 (portrait). Only the verified 2.x models allow custom dimensions.
         quality: "low" for fast drafts up to "max". "auto" lets the model choose.
         background: "transparent" needs output_format "png" or "webp".
         output_format: File format of the saved image.
@@ -202,12 +240,9 @@ def generate_image(
         model: A model ID for this request only. Leave empty to use the user's default
             (the newest model unless they pinned one). See list_image_models.
         open_after: Open each saved image in the user's default image viewer. Set it when the
-            user asks to see or open the result, which helps most in Claude Code, where the chat
-            is a terminal that can't display images.
+            user asks to see or open the result, when the client cannot display inline previews.
     """
     _validate_prompt(prompt)
-    images.validate_size(size)
-    images.validate_options(n, background, output_format)
     return _run_image_call(
         lambda client, chosen: images.generate(
             client,
@@ -224,6 +259,7 @@ def generate_image(
         ),
         model,
         open_after,
+        capabilities.ImageOptions(size, quality, background, output_format, n),
         request_id,
     )
 
@@ -264,20 +300,16 @@ def edit_image(
         n: Number of results, 1 to 4. Each one is billed.
         model: A model ID for this request only. Leave empty to use the user's default.
         open_after: Open each saved image in the user's default image viewer. Set it when the
-            user asks to see or open the result, which helps most in Claude Code, where the chat
-            is a terminal that can't display images.
-        input_fidelity: Leave as "auto". GPT Image 2 and later always preserve input detail and
-            reject this option; "high" helps only older models keep faces and fine detail.
+            user asks to see or open the result, when the client cannot display inline previews.
+        input_fidelity: Use "auto" to omit the API parameter. GPT Image 1.5 accepts low or high,
+            1 mini accepts low, and the verified 2.x models require auto here.
     """
     _validate_prompt(prompt)
-    images.validate_size(size)
-    images.validate_options(n, background, output_format)
     return _run_image_call(
-        lambda client, chosen: images.edit(
+        lambda client, chosen, inputs: images.edit_loaded(
             client,
             prompt,
-            image_paths,
-            mask_path=mask_path,
+            inputs,
             size=size,
             quality=quality,
             background=background,
@@ -291,7 +323,9 @@ def edit_image(
         ),
         model,
         open_after,
+        capabilities.ImageOptions(size, quality, background, output_format, n, len(image_paths), input_fidelity),
         request_id,
+        prepare_inputs=lambda: images.load_edit_inputs(image_paths, mask_path),
     )
 
 
@@ -301,8 +335,8 @@ def _model_overview(client: openai.OpenAI, query: str | None) -> str:
     except openai.APIError as err:
         raise _openai_errors(err) from None
     setting, source = models.configured_default()
-    permitted = Policy.load().models
-    latest = models.pick_latest([m for m in available if m.id in permitted and m.id in pricing.CATALOG["models"]])
+    permitted = set(Policy.load().models).intersection(capabilities.MODELS, pricing.CATALOG["models"])
+    latest = models.pick_latest([m for m in available if m.id in permitted])
     in_use = latest if setting == models.LATEST else setting
     matches = models.search(available, query)
 
@@ -316,7 +350,7 @@ def _model_overview(client: openai.OpenAI, query: str | None) -> str:
     if not matches:
         lines.append("- none")
     for model in matches:
-        tags = ["permitted" if model.id in permitted and model.id in pricing.CATALOG["models"] else "blocked by local policy/pricing"]
+        tags = ["permitted" if model.id in permitted else "blocked by local policy, capabilities or pricing"]
         if model.id == latest:
             tags.append("newest")
         if model.id == in_use:
@@ -349,8 +383,8 @@ def estimate_image_cost(model: str, size: str = "auto", quality: images.Quality 
                         n: int = 1, prompt: str = "", reference_count: int = 0) -> dict:
     """Offline USD quote. Include the intended prompt and reference count (including mask).
     An omitted prompt budgets the maximum possible UTF-8 prompt. No files are read."""
-    images.validate_size(size)
-    images.validate_options(n, "auto", "png")
+    priced_or_verified = model in capabilities.MODELS or model in pricing.CATALOG["models"]
+    capabilities.ImageOptions(size, quality, "auto", "png", n).check(model if priced_or_verified else None)
     if len(prompt) > 32000 or not 0 <= reference_count <= 17:
         raise ToolError("Prompt or reference count is out of range.")
     estimate = pricing.quote(model, size, quality, n, len(prompt.encode("utf-8")) if prompt else 128000,

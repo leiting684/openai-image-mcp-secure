@@ -16,16 +16,16 @@ CREATE TABLE IF NOT EXISTS requests(
     operation TEXT NOT NULL, model TEXT NOT NULL, size TEXT, quality TEXT, n INTEGER,
     price_date TEXT, estimate INTEGER, reserved INTEGER NOT NULL DEFAULT 0, held INTEGER NOT NULL, usage TEXT,
     calculated INTEGER, reconciled INTEGER, status TEXT NOT NULL, error TEXT, provider_id TEXT,
-    delivery TEXT, confidence TEXT NOT NULL
+    delivery TEXT, confidence TEXT NOT NULL, key_source TEXT
 )
 """
 
 
 @contextmanager
-def connection_slot(root):
+def connection_slot(root, filename="usage.lock"):
     # Older bundled SQLite builds can race during WAL reset. Serialize short DB
     # connections (including close/checkpoint) across every version of this server.
-    with (root / "usage.lock").open("a+b") as lock:
+    with (root / filename).open("a+b") as lock:
         if os.name == "nt":
             import msvcrt
             lock.seek(0)
@@ -46,6 +46,8 @@ def database(write=False):
             raise PolicyError("SQLite WAL is required on a local drive.")
         db.execute("PRAGMA synchronous=FULL")
         db.execute(SCHEMA)
+        if "key_source" not in {row[1] for row in db.execute("PRAGMA table_info(requests)")}:
+            db.execute("ALTER TABLE requests ADD COLUMN key_source TEXT")
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield db
         db.commit()  # closing on error rolls back
@@ -91,7 +93,7 @@ def denial(policy, totals, model, n, quote):
     return None
 
 
-def admit(operation, model, size, quality, n, quote: Quote, client, *, dry_run=False, retry_id=None):
+def admit(operation, model, size, quality, n, quote: Quote, client, *, dry_run=False, retry_id=None, key_source=None):
     with database(write=not dry_run) as db:
         policy = Policy.load()
         now = utc_now()
@@ -104,10 +106,10 @@ def admit(operation, model, size, quality, n, quote: Quote, client, *, dry_run=F
             raise PolicyError(reason)
         request_id = retry_id or str(uuid.uuid4())
         db.execute("""INSERT INTO requests
-            (request_id,created,client,operation,model,size,quality,n,price_date,estimate,reserved,held,status,confidence)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'pending','unknown')""",
+            (request_id,created,client,operation,model,size,quality,n,price_date,estimate,reserved,held,key_source,status,confidence)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'pending','unknown')""",
                    (request_id, now, client, operation, model, size, quality, n, CATALOG["verified_on"],
-                    quote.total, policy.per_call, policy.per_call))
+                    quote.total, policy.per_call, policy.per_call, key_source))
         return request_id
 
 
@@ -177,11 +179,11 @@ def budget():
                 "calls_today": t["calls"], "unresolved_overruns": t["overruns"]}
 
 
-def start_lookup(source):
+def start_lookup(source, key_source=None):
     request_id = str(uuid.uuid4())
     with database(True) as db:
-        db.execute("""INSERT INTO requests(request_id,created,client,operation,model,held,status,confidence)
-                      VALUES(?,?,?,'models','catalog',0,'lookup_pending','metadata')""", (request_id, utc_now(), source))
+        db.execute("""INSERT INTO requests(request_id,created,client,key_source,operation,model,held,status,confidence)
+                      VALUES(?,?,?,?,'models','catalog',0,'lookup_pending','metadata')""", (request_id, utc_now(), source, key_source))
     return request_id
 
 

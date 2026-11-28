@@ -10,33 +10,20 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from PIL import Image as PILImage
 
 from openai_image_mcp import files, settings
 from .policy import Policy, PolicyError, data_dir
 
-OUTPUT_SUBFOLDER = "Claude Images"
+from .capabilities import (Background, ImageOptions, ImageRequestError, InputFidelity, OutputFormat,
+                           Quality, validate_options, validate_size)
 
-# Longest edge of the preview sent back into the chat. The full-resolution file
-# is always saved to disk; the preview only has to be big enough for Claude to
-# judge the result, and small enough to stay well under Claude Code's MCP
-# output limit (25,000 tokens by default).
+OUTPUT_SUBFOLDER = "OpenAI Images"
+LEGACY_OUTPUT_SUBFOLDER = "Claude Images"
 PREVIEW_MAX_EDGE = 768
 PREVIEW_JPEG_QUALITY = 80
-
-Quality = Literal["auto", "low", "medium", "high", "xhigh", "max"]
-Background = Literal["auto", "transparent", "opaque"]
-InputFidelity = Literal["auto", "low", "high"]
-OutputFormat = Literal["png", "jpeg", "webp"]
-
-MAX_IMAGES_PER_CALL = 4
-
-
-class ImageRequestError(ValueError):
-    """Raised for a request the server rejects before calling OpenAI."""
-
 
 # What edit_image may upload. Pillow format name -> (file extensions, MIME type).
 SOURCE_FORMATS = {
@@ -45,13 +32,14 @@ SOURCE_FORMATS = {
     "WEBP": ((".webp",), "image/webp"),
 }
 MASK_FORMATS = {"PNG": SOURCE_FORMATS["PNG"]}
-MAX_SOURCE_BYTES = 50 * 1024 * 1024
+MAX_SOURCE_BYTES = 50_000_000
+MAX_MASK_BYTES = 4_000_000
 
 
 def load_source_image(raw_path: str, formats: dict[str, tuple[tuple[str, ...], str]]) -> tuple[str, bytes, str]:
     """Reads a local file for upload, but only if it really is an allowed image.
 
-    edit_image uploads files to OpenAI, so a path that a misled Claude passes in
+    edit_image uploads files to OpenAI, so a path that a client passes in
     (a key file, a document) must never leave the machine. The extension, the
     size, and the decoded content all have to agree that it's an image, and the
     bytes that were checked are the bytes that get sent.
@@ -59,6 +47,7 @@ def load_source_image(raw_path: str, formats: dict[str, tuple[tuple[str, ...], s
     Returns:
         A (filename, bytes, MIME type) tuple, the form the OpenAI SDK uploads.
     """
+    limit = MAX_MASK_BYTES if formats is MASK_FORMATS else MAX_SOURCE_BYTES
     allowed = ", ".join(ext for exts, _ in formats.values() for ext in exts)
     path = Path(raw_path)
     policy = Policy.load()
@@ -67,10 +56,10 @@ def load_source_image(raw_path: str, formats: dict[str, tuple[tuple[str, ...], s
         with files.source_file(path, roots) as stream:
             if path.suffix.lower() not in {ext for exts, _ in formats.values() for ext in exts}:
                 raise ImageRequestError(f"File isn't an allowed image type ({allowed}).")
-            if os.fstat(stream.fileno()).st_size > MAX_SOURCE_BYTES:
+            if os.fstat(stream.fileno()).st_size >= limit:
                 raise ImageRequestError("File is larger than the allowed size.")
-            data = stream.read(MAX_SOURCE_BYTES + 1)
-            if len(data) > MAX_SOURCE_BYTES:
+            data = stream.read(limit)
+            if len(data) >= limit:
                 raise ImageRequestError("File is larger than the allowed size.")
     except PolicyError as err:
         raise ImageRequestError(str(err)) from None
@@ -94,7 +83,9 @@ class SavedImage:
 
 
 def default_output_dir() -> Path:
-    return data_dir() / OUTPUT_SUBFOLDER
+    root = data_dir()
+    legacy = root / LEGACY_OUTPUT_SUBFOLDER
+    return legacy if legacy.is_dir() else root / OUTPUT_SUBFOLDER
 
 
 def configured_output_dir() -> tuple[Path, str]:
@@ -120,33 +111,6 @@ def output_dir() -> Path:
     return Policy.load().output or configured_output_dir()[0]
 
 
-def validate_size(size: str) -> str:
-    """Checks a size string against OpenAI's rules for GPT-Image-2.5 and later.
-
-    Accepts "auto" or "WIDTHxHEIGHT" where both edges are multiples of 16, no
-    edge exceeds 3840, the aspect ratio is within 3:1, and the total pixel count
-    is between 655,360 and 8,294,400.
-    """
-    if size == "auto":
-        return size
-    match = re.fullmatch(r"([0-9]{1,4})x([0-9]{1,4})", size)
-    if not match:
-        raise ImageRequestError(f"Size must be 'auto' or WIDTHxHEIGHT, such as 1024x1024.")
-    width, height = int(match[1]), int(match[2])
-    problems = []
-    if width % 16 or height % 16:
-        problems.append("width and height must be multiples of 16")
-    if max(width, height) > 3840:
-        problems.append("no edge may exceed 3840 px")
-    if max(width, height) > 3 * min(width, height):
-        problems.append("aspect ratio must be between 1:3 and 3:1")
-    if not 655_360 <= width * height <= 8_294_400:
-        problems.append("total pixels must be between 655,360 and 8,294,400")
-    if problems:
-        raise ImageRequestError(f"Size {size} is not allowed: {'; '.join(problems)}.")
-    return size
-
-
 def request_options(model: str, size: str, quality: str, background: str, output_format: str, n: int) -> dict[str, Any]:
     """Builds the Image API arguments, sending only the options that differ from OpenAI's defaults.
 
@@ -167,13 +131,6 @@ def request_options(model: str, size: str, quality: str, background: str, output
     if model.startswith("dall-e"):
         options["response_format"] = "b64_json"
     return options
-
-
-def validate_options(n: int, background: str, output_format: str) -> None:
-    if not 1 <= n <= MAX_IMAGES_PER_CALL:
-        raise ImageRequestError(f"n must be between 1 and {MAX_IMAGES_PER_CALL}.")
-    if background == "transparent" and output_format not in ("png", "webp"):
-        raise ImageRequestError("A transparent background needs output_format 'png' or 'webp'.")
 
 
 def slugify(prompt: str, max_words: int = 6) -> str:
@@ -284,8 +241,7 @@ def generate(
     now: datetime,
     label: str | None = None,
 ) -> list[SavedImage]:
-    validate_size(size)
-    validate_options(n, background, output_format)
+    ImageOptions(size, quality, background, output_format, n).check(model)
     response = client.images.generate(
         prompt=prompt, **request_options(model, size, quality, background, output_format, n)
     )
@@ -309,12 +265,13 @@ def edit(
     input_fidelity: str = "auto",
     label: str | None = None,
 ) -> list[SavedImage]:
-    validate_size(size)
-    validate_options(n, background, output_format)
-    if not image_paths:
-        raise ImageRequestError("Give at least one image path to edit.")
-    if len(image_paths) > 16:
-        raise ImageRequestError("Use at most 16 reference images.")
+    ImageOptions(size, quality, background, output_format, n, len(image_paths), input_fidelity).check(model)
+    return edit_loaded(client, prompt, load_edit_inputs(image_paths, mask_path), size=size, quality=quality,
+                       background=background, output_format=output_format, n=n, model=model,
+                       folder=folder, now=now, input_fidelity=input_fidelity, label=label)
+
+
+def load_edit_inputs(image_paths, mask_path):
     sources = []
     total_bytes = 0
     for path in image_paths:
@@ -323,7 +280,20 @@ def edit(
         if total_bytes > 100 * 1024 * 1024:
             raise ImageRequestError("Reference images exceed the combined 100 MiB limit.")
         sources.append(source)
-    mask = load_source_image(mask_path, MASK_FORMATS) if mask_path else None
+    mask = load_source_image(mask_path, MASK_FORMATS) if mask_path is not None else None
+    if mask:
+        with PILImage.open(io.BytesIO(sources[0][1])) as first, PILImage.open(io.BytesIO(mask[1])) as overlay:
+            if first.size != overlay.size:
+                raise ImageRequestError("Mask dimensions must match the first image.")
+            if not overlay.has_transparency_data:
+                raise ImageRequestError("Use a PNG mask with an alpha channel.")
+    return sources, mask
+
+
+def edit_loaded(client, prompt, inputs, *, size, quality, background, output_format, n, model,
+                folder, now, input_fidelity, label):
+    """Send the same checked bytes that were read before model discovery."""
+    sources, mask = inputs
     kwargs: dict[str, Any] = {
         "prompt": prompt,
         "image": sources if len(sources) > 1 else sources[0],
@@ -331,11 +301,9 @@ def edit(
     }
     if mask:
         kwargs["mask"] = mask
-    # GPT Image 2 and later always keep full detail from input images and reject this
-    # option, so it's sent only when asked for, for older models that support it.
     if input_fidelity != "auto":
         kwargs["input_fidelity"] = input_fidelity
     response = client.images.edit(**kwargs)
     # One source image is a revision, named after it; several are a new composition.
-    label = revision_label(Path(image_paths[0]).name) if len(image_paths) == 1 else (label or slugify(prompt))
+    label = revision_label(sources[0][0]) if len(sources) == 1 else (label or slugify(prompt))
     return save_results(response, label, output_format, folder, now)

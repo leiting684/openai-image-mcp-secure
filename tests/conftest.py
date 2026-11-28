@@ -52,6 +52,7 @@ def fake_keyring(monkeypatch, tmp_path):
     monkeypatch.setenv("OPENAI_IMAGE_MCP_SETTINGS", str(tmp_path / "settings" / "settings.json"))
     monkeypatch.delenv("IMAGE_MODEL", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_IMAGE_MCP_ALLOW_ENV_API_KEY", raising=False)
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "local"))
     monkeypatch.delenv("IMAGE_OUTPUT_DIR", raising=False)
