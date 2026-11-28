@@ -1,0 +1,22 @@
+# Replace the sample repository and LocalAppData paths before merging into DSH_HOME/cordis.patch.yml.
+- insert:
+    - id: round6-image-approval
+      name: 'file:///C:/Tools/openai-image-mcp-secure/integrations/deepseek-harness/approval.mjs'
+      config:
+        localRoot: 'C:\Users\YOUR_NAME\AppData\Local'
+    - id: openai-image-mcp-secure
+      name: '@deepseek-ai/dsh-mcp-client'
+      inject: [round6ImageApproval, approval]
+      config:
+        serverName: openai_images
+        transport: stdio
+        command: 'C:\Tools\openai-image-mcp-secure\.venv\Scripts\python.exe'
+        args: ['-I', '-B', '-m', 'openai_image_mcp.server', '--client', 'dsh']
+        cwd: 'C:\Tools\openai-image-mcp-secure'
+        env:
+          LOCALAPPDATA: 'C:\Users\YOUR_NAME\AppData\Local'
+          OPENAI_IMAGE_MCP_ALLOW_ENV_API_KEY: '0'
+        startupTimeoutMs: 30000
+        toolCallTimeoutMs: 360000
+        closeTimeoutMs: 5000
+        failOnStartupError: true

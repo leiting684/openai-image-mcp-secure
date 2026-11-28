@@ -1,4 +1,4 @@
-# 双客户端接入
+# 客户端接入
 
 官方配置核验于 2026-11-28。两个客户端各自启动独立的 stdio 子进程。模板指向同一份虚拟环境，两端应以同一 Windows 用户运行，并使用相同的 LocalAppData。启动参数记录客户端标签，仅用于对账。两份模板都省略密钥和环境回退开关，子进程按当前 Windows 用户读取同一凭据。无需本地端口或常驻网络服务。
 
@@ -15,6 +15,14 @@
 2. 使用 [Amazon Quick 模板](../examples/amazon-quick.json)，填写相同的可执行文件绝对路径，传入 `--client amazon-quick`。手动表单中选择本机 Command，Arguments 填这两个参数。JSON 沿用 AWS Builder 示例，显式标注 `transport: "stdio"`。官方 Local 表单仅要求 Name 和 Command，本地命令使用 stdio。AWS 未明确保证各桌面版本是否接受省略 `transport` 的 JSON。[AWS Builder 的 Paste JSON 示例](https://builder.aws.com/content/3J8ghCKbi6pFCGbHWqmFe5Md6Ej/build-natural-language-contact-center-analytics-with-amazon-quick-desktop-and-connect-wiz-skill)
 3. AWS 文档给出的 5–300 秒、默认 30 秒设置控制服务**启动**。未找到适用于 Quick Desktop 本地连接器所有版本的单次工具调用超时或可修改该超时的官方保证。模板不填写这一未知值。AWS 文档也说明子进程只继承选定的环境变量，Windows 凭据管理器可以避免依赖客户端传递 Key。
 4. 在连接器工具权限中核对生成和编辑的 Ask each time。AWS 按 `readOnlyHint` 区分读写，重新同步后发现的新工具可能需要所有者启用。使用 `get_budget_status` 和 `get_usage` 检查两端是否看到相同状态。长请求若在界面超时，先查原 UUID 的状态和输出目录，再决定是否发起新的请求。[AWS 官方本地连接器说明](https://docs.aws.amazon.com/quick/latest/userguide/integrations-connectors.html)
+
+## DeepSeek Harness
+
+官方 DeepSeek Harness 0.2.2-rc.5 使用 stdio MCP Client。先在仓库根目录运行 `uv sync --locked`，并确保正式数据目录中已有自己的 `policy.json`。审批钩子启动时会读取该策略做本地报价自检。[Harness 配置模板](../examples/deepseek-harness.patch.yml)
+
+1. 将模板中的 `C:\Tools\openai-image-mcp-secure` 替换为仓库绝对路径，包括钩子的 `file:///` URI。将 `localRoot` 和 `LOCALAPPDATA` 都填为同一个 Windows 用户的本地应用数据目录。
+2. 把钩子和 MCP 条目合并到 `DSH_HOME/cordis.patch.yml`。已有 `openai_images` 时更新原条目，保留其他插件。服务名须保持 `openai_images`，两个付费工具的审批规则按这个名字匹配。共用一个 DSH_HOME 的入口都会加载这份配置。
+3. 重启 Harness，先调用 `get_budget_status` 验证接入。生图需明确模型、尺寸、质量和数量，审批面板会显示本次报价。批准一次只放行当前调用。参考图成本未知时编辑会被拒绝。钩子或审批服务缺失时，这个 MCP 条目不会注册。
 
 ## 人工授权与验证范围
 

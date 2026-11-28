@@ -1,6 +1,6 @@
 # openai-image-mcp-secure
 
-供 Google Antigravity 和 Amazon Quick Desktop 共用的本地 stdio 图像服务。它沿用 rogadev 的 OpenAI Images API 生成、编辑、模型发现、原尺寸保存、JPEG 预览和修订编号，在付费请求发送前增加文件授权与 SQLite 预算检查。两个客户端可以分别启动一个进程，共享同一 Windows 用户的策略、凭据和账本。[上游与许可证](UPSTREAM.md)
+供 Google Antigravity、Amazon Quick Desktop 和 DeepSeek Harness 使用的本地 stdio 图像服务。它沿用 rogadev 的 OpenAI Images API 生成、编辑、模型发现、原尺寸保存、JPEG 预览和修订编号，在付费请求发送前增加文件授权与 SQLite 预算检查。各客户端分别启动进程，使用同一 Windows 用户和数据目录时可共享策略、凭据来源和账本。[上游与许可证](UPSTREAM.md)
 
 ## 在 Windows 上安装
 
@@ -65,6 +65,6 @@ if (!(Test-Path -LiteralPath $policyFile)) {
 
 ## 客户端接入与验收
 
-将相应模板中的 `command` 换成安装步骤得到的绝对路径。配置模板只包含启动命令、参数及已核实的客户端字段。[Antigravity 模板](examples/antigravity.json) · [Amazon Quick 模板](examples/amazon-quick.json) · [逐客户端接入与超时说明](docs/CLIENTS.md)
+将相应模板中的示例路径换成本机安装路径。DeepSeek Harness 的模板同时注册本地报价钩子和官方 MCP Client，用于生图和编辑的逐次审批。[Antigravity 模板](examples/antigravity.json) · [Amazon Quick 模板](examples/amazon-quick.json) · [DeepSeek Harness 模板](examples/deepseek-harness.patch.yml) · [客户端接入说明](docs/CLIENTS.md)
 
-本地测试使用合成图与内存 HTTP 响应，覆盖生成、蒙版编辑、两个独立 stdio 进程竞争同一预算、进程退出、超时重连及账本对账。本轮通过两套 Windows Python 和独立的真实凭据项验证。桌面 UI、真实 API 和账单抵扣仍需另行验证。[Round 2 验收记录](docs/ROUND2.md) · [第一轮记录](docs/VERIFICATION.md)
+本地测试使用合成图与内存 HTTP 响应，覆盖生成、蒙版编辑、两个独立 stdio 进程竞争同一预算、进程退出、超时重连及账本对账。三端生图已由使用者分别验证。独立零费用验收中，DeepSeek Harness 桌面读回了测试 UUID，Antigravity 和 Quick 对同一条测试记录的回执仍待补齐。[Round 2 验收记录](docs/ROUND2.md) · [第一轮记录](docs/VERIFICATION.md)
