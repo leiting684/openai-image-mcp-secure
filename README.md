@@ -4,7 +4,7 @@
 
 ## 在 Windows 上安装
 
-在本仓库根目录运行以下命令。需要 uv。已在 Windows 的 Python 3.12、3.13 上验证。安装使用上游锁定的 MCP 2.3.0 和 OpenAI Python 3.51.0。项目保留可执行文件名 `openai-image-mcp.exe`，客户端应使用本仓库虚拟环境中的绝对路径。
+在本仓库根目录运行以下命令。需要 uv。已在 Windows 的 Python 3.12、3.13 上验证。项目锁定 MCP 2.3.0、OpenAI Python 3.60.0 和 httpx2 2.16.0。项目保留可执行文件名 `openai-image-mcp.exe`，客户端应使用本仓库虚拟环境中的绝对路径。
 
 ```powershell
 uv sync --locked
@@ -43,6 +43,8 @@ if (!(Test-Path -LiteralPath $policyFile)) {
 
 新安装默认输出到数据目录下的 `OpenAI Images`。升级时若同一数据目录已存在 `Claude Images`，继续使用旧目录；两目录共存时也优先旧目录。切换目录请显式配置，已有图片保留原位置。可在策略中加入 `"output_dir": "D:\\ImageStudio\\output"`，再通过 `"read_dirs": ["D:\\ImageStudio\\input"]` 授权额外的专用输入目录。输出目录也可供后续修图读取。策略中的输出目录优先于旧版 `IMAGE_OUTPUT_DIR` 和手动保存的目录设置。路径使用实际本机目录，JSON 的反斜杠写两次。
 
+输入与输出目录均须使用本机磁盘，Windows 映射网络盘和 UNC 共享路径会被拒绝。
+
 编辑时，参考图与蒙版的图像输入 token 在发送前通常未知。默认策略会拒绝这类编辑。所有者确认接受这项费用不确定性后，可手动设置 `"allow_unpriced_inputs": true`。此时仍需足额预留，输出与文本的可估部分仍受单次上限检查。配置每次调用重新读取。[文件权限与信任范围](SECURITY.md)
 
 ## 工具
@@ -57,7 +59,7 @@ if (!(Test-Path -LiteralPath $policyFile)) {
 | `get_cost_summary` | 按模型和请求状态汇总费用与在途预留 | 本地 |
 | `get_budget_status` | 查看有效配置、可读目录、当日/月可用额度 | 本地 |
 
-模型可见性、支持的参数与本地价格分别核验。未收录的精确模型 ID、未知工具参数和不兼容的编辑组合会在本地拒绝。[逐模型能力表](docs/MODELS.md)
+`manage.py model <模型 ID>` 先检查本地能力表、已核验的定价和策略白名单，三项通过后再查询当前 Key 的模型可见性。检查失败时保留原默认模型。`latest` 会从符合本地条件的候选中选择。图像工具继续在本地拒绝未知参数和不兼容的编辑组合。[逐模型能力表](docs/MODELS.md)
 
 两个付费工具保留原有参数，另接受可选 `request_id`。需要可靠重试的调用方应先生成 UUID，同一逻辑请求始终复用它。重复 UUID 会返回查询指引。省略 UUID 时由服务器生成。预览由客户端决定如何显示，原尺寸文件路径会随结果返回。
 

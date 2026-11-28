@@ -7,6 +7,14 @@ from pathlib import Path
 
 from .policy import PolicyError, directory
 
+if os.name == "nt":
+    from ctypes import WinDLL, wintypes
+
+    _get_drive_type = WinDLL("kernel32").GetDriveTypeW
+    _get_drive_type.argtypes = (wintypes.LPCWSTR,)
+    _get_drive_type.restype = wintypes.UINT
+    DRIVE_UNKNOWN, DRIVE_NO_ROOT_DIR, DRIVE_REMOTE = 0, 1, 4
+
 
 def reserved(part):
     if hasattr(os.path, "isreserved"):
@@ -18,6 +26,12 @@ def local_path(path: Path) -> Path:
     if (not path.is_absolute() or ".." in path.parts or str(path).startswith(("\\\\", "//"))
             or any(os.name == "nt" and reserved(part) for part in path.parts[1:])):
         raise PolicyError("Use a full local path inside an approved image directory.")
+    if os.name == "nt":
+        drive_type = _get_drive_type(path.anchor)
+        if drive_type == DRIVE_REMOTE:
+            raise PolicyError("Mapped network drives are not allowed for images.")
+        if drive_type in (DRIVE_UNKNOWN, DRIVE_NO_ROOT_DIR):
+            raise PolicyError("The image drive is missing or its type is unknown.")
     return path
 
 

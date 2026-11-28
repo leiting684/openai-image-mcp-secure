@@ -9,7 +9,8 @@ from collections.abc import Callable
 
 import openai
 
-from openai_image_mcp import apps, images, key, models, settings
+from openai_image_mcp import apps, capabilities, files, images, key, models, pricing, settings
+from openai_image_mcp.policy import Policy
 
 Printer = Callable[[str], None]
 
@@ -113,7 +114,21 @@ def list_models(query: str | None, out: Printer = print) -> int:
 
 
 def set_model(model: str, out: Printer = print) -> int:
-    if model != models.LATEST:
+    allowed = Policy.load().models
+    if model == models.LATEST:
+        if not set(allowed).intersection(capabilities.MODELS, pricing.CATALOG["models"]):
+            out("No model matches local capabilities, verified pricing and the policy allowlist.")
+            return 1
+    else:
+        if model not in capabilities.MODELS:
+            out("This model has no verified local image capabilities.")
+            return 1
+        if model not in pricing.CATALOG["models"]:
+            out("This model has no verified local price.")
+            return 1
+        if model not in allowed:
+            out("This model is outside the policy allowlist.")
+            return 1
         credential = key.resolve_api_key()
         with key.make_client(credential.value, key_source=credential.source) as client:
             ids = {m.id for m in models.fetch_image_models(client)}
@@ -122,7 +137,7 @@ def set_model(model: str, out: Printer = print) -> int:
             return 1
     models.save_default(model)
     if model == models.LATEST:
-        out("Default set to latest: each request uses the newest image model available.")
+        out("Default set to latest: each request selects from eligible image models.")
     else:
         out(f"Default pinned to {model}. Run `uv run manage.py model latest` to go back to the newest.")
     return 0
@@ -161,7 +176,8 @@ def resolve_folder(choice: str) -> Path:
     lowered = choice.strip().strip('"').lower()
     if lowered in FOLDER_SHORTCUTS:
         return settings.known_folder(lowered)
-    return Path(choice.strip().strip('"')).expanduser().resolve()
+    path = Path(choice.strip().strip('"')).expanduser().absolute()
+    return files.local_path(path).resolve()
 
 
 def set_folder(choice: str | None, out: Printer = print) -> int:
@@ -176,7 +192,7 @@ def set_folder(choice: str | None, out: Printer = print) -> int:
         return 0
     from .policy import directory, PolicyError
     try:
-        folder = directory(str(resolve_folder(choice)))
+        folder = files.local_path(directory(str(resolve_folder(choice))))
     except PolicyError as err:
         out(str(err))
         return 1

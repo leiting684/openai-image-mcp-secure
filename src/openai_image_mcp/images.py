@@ -84,7 +84,7 @@ class SavedImage:
 
 def default_output_dir() -> Path:
     root = data_dir()
-    legacy = root / LEGACY_OUTPUT_SUBFOLDER
+    legacy = files.local_path(root / LEGACY_OUTPUT_SUBFOLDER)
     return legacy if legacy.is_dir() else root / OUTPUT_SUBFOLDER
 
 
@@ -242,6 +242,7 @@ def generate(
     label: str | None = None,
 ) -> list[SavedImage]:
     ImageOptions(size, quality, background, output_format, n).check(model)
+    files.local_path(folder)
     response = client.images.generate(
         prompt=prompt, **request_options(model, size, quality, background, output_format, n)
     )
@@ -293,6 +294,7 @@ def load_edit_inputs(image_paths, mask_path):
 def edit_loaded(client, prompt, inputs, *, size, quality, background, output_format, n, model,
                 folder, now, input_fidelity, label):
     """Send the same checked bytes that were read before model discovery."""
+    files.local_path(folder)
     sources, mask = inputs
     kwargs: dict[str, Any] = {
         "prompt": prompt,
