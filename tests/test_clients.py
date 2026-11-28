@@ -1,10 +1,12 @@
 import json
 import os
 import sys
+import subprocess
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
 import anyio
+import pytest
 from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.shared.exceptions import MCPError
@@ -19,11 +21,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @asynccontextmanager
 async def session(tmp_path, label, *, fixture=True, stderr=None, **env):
-    template = json.loads((ROOT / "examples" / (label + ".json")).read_text("utf-8"))
-    entry = template["mcpServers"]["openai-images"]
+    if label in ("antigravity", "amazon-quick"):
+        template = json.loads((ROOT / "examples" / (label + ".json")).read_text("utf-8"))
+        launch_args = template["mcpServers"]["openai-images"]["args"]
+    else:
+        launch_args = ["--client", label] if label else []
     executable = Path(sys.executable).with_name("openai-image-mcp.exe" if os.name == "nt" else "openai-image-mcp")
     command = sys.executable if fixture else str(executable)
-    args = ([str(ROOT / "tests" / "stdio_fixture.py")] if fixture else []) + entry["args"]
+    args = ([str(ROOT / "tests" / "stdio_fixture.py")] if fixture else []) + launch_args
     params = StdioServerParameters(command=command, args=args, env=server_env(tmp_path, **env), cwd=str(tmp_path))
     async with stdio_client(params, errlog=stderr or sys.stderr) as (read, write):
         async with ClientSession(read, write) as client:
@@ -52,8 +57,38 @@ def test_two_simultaneous_stdio_clients_share_one_budget(tmp_path):
                 assert "req_mock_stdio" in result.content[0].text
     anyio.run(run)
     rows = ledger.usage()
-    assert len(rows) == 1 and rows[0]["client"] in ("antigravity", "amazon-quick")
+    assert len(rows) == 1 and rows[0]["client"] in ("antigravity", "amazon_quick")
     assert rows[0]["calculated_usd"] == "0.000305" and rows[0]["delivery"] == "saved"
+
+
+@pytest.mark.parametrize(("label", "expected"), [
+    ("antigravity", "antigravity"), ("amazon-quick", "amazon_quick"),
+    ("amazon_quick", "amazon_quick"), ("dsh", "dsh"), (None, None),
+])
+def test_attribution_from_launcher_only(tmp_path, label, expected):
+    configure(output_dir=str(tmp_path / "out"))
+    request_id = str(uuid4())
+    args = {"prompt": "fixture", "model": MODEL, "request_id": request_id}
+
+    async def run():
+        async with session(tmp_path, label) as client:
+            forged = await client.call_tool("generate_image", {**args, "client": "dsh"})
+            assert forged.is_error and not ledger.usage()
+            success = await client.call_tool("generate_image", args)
+            assert not success.is_error
+        async with session(tmp_path, "dsh") as reconnected:
+            replay = await reconnected.call_tool("generate_image", args)
+            assert replay.is_error and "already exists" in replay.content[0].text
+
+    anyio.run(run)
+    rows = ledger.usage()
+    assert [(r["request_id"], r["client"]) for r in rows] == [(request_id, expected)]
+
+
+def test_invalid_launcher_identity_fails_before_stdio(tmp_path):
+    proc = subprocess.run([sys.executable, "-m", "openai_image_mcp.server", "--client", "unknown"],
+                          cwd=tmp_path, capture_output=True, stdin=subprocess.DEVNULL, timeout=20)
+    assert proc.returncode == 2 and b"invalid choice" in proc.stderr and not proc.stdout
 
 
 def test_short_client_deadline_and_reconnect_do_not_resend(tmp_path):

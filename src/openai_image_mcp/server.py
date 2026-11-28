@@ -424,8 +424,9 @@ def get_budget_status() -> dict:
 def main() -> None:
     global CLIENT_LABEL
     parser = argparse.ArgumentParser()
-    parser.add_argument("--client", choices=("antigravity", "amazon-quick"))
-    CLIENT_LABEL = parser.parse_args().client
+    parser.add_argument("--client", choices=("antigravity", "amazon_quick", "amazon-quick", "dsh"))
+    label = parser.parse_args().client
+    CLIENT_LABEL = "amazon_quick" if label == "amazon-quick" else label
     logging.disable(logging.CRITICAL)  # SDK debug records may contain request options and images.
     server.run("stdio")
 
