@@ -2,12 +2,15 @@
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 UNIT = 1_000_000_000  # integer nano-USD in SQLite
 MAX_USD = 1_000_000
+CLIENTS = ("antigravity", "amazon_quick", "dsh", "workbuddy")
+LIMIT_FIELDS = {"per_call_usd": "per_call", "daily_usd": "daily", "monthly_usd": "monthly",
+                "daily_calls": "daily_calls", "max_images": "max_images"}
 
 
 class PolicyError(ValueError):
@@ -41,17 +44,48 @@ def usd(nano: int | None) -> str | None:
     return None if nano is None else format(Decimal(nano) / UNIT, "f")
 
 
+def canonical_client(label):
+    return "amazon_quick" if label == "amazon-quick" else label
+
+
 @dataclass(frozen=True)
-class Policy:
+class BudgetLimits:
     per_call: int = 0
     daily: int = 0
     monthly: int = 0
     daily_calls: int = 0
     max_images: int = 1
+
+    @classmethod
+    def parse(cls, values, ceiling=None):
+        limits = {}
+        for key, attr in LIMIT_FIELDS.items():
+            if key not in values:
+                if ceiling is not None:
+                    limits[attr] = getattr(ceiling, attr)
+                continue
+            value = values[key]
+            if key.endswith("_usd"):
+                value = money(value)
+            else:
+                maximum = 4 if key == "max_images" else 100000
+                if type(value) is not int or not 0 <= value <= maximum:
+                    raise PolicyError(f"Invalid {key} limit.")
+            limits[attr] = value if ceiling is None else min(value, getattr(ceiling, attr))
+        return cls(**limits)
+
+
+@dataclass(frozen=True)
+class Policy(BudgetLimits):
     models: tuple[str, ...] = ("gpt-image-2.6-flare",)
     read_dirs: tuple[Path, ...] = ()
     output: Path | None = None
     allow_unpriced_inputs: bool = False
+    allow_all_local_references: bool = False
+    client_limits: dict[str, BudgetLimits] = field(default_factory=dict)
+
+    def limits_for(self, client):
+        return self.client_limits.get(canonical_client(client), self)
 
     @classmethod
     def load(cls) -> 'Policy':
@@ -62,15 +96,30 @@ class Policy:
             return cls()
         except (ValueError, OSError):
             raise PolicyError("Cannot read private policy.json; image requests are blocked.") from None
-        expected = {"per_call_usd", "daily_usd", "monthly_usd", "daily_calls", "max_images",
-                    "models", "read_dirs", "output_dir", "allow_unpriced_inputs"}
+        return cls.from_dict(values)
+
+    @classmethod
+    def from_dict(cls, values) -> 'Policy':
+        expected = {*LIMIT_FIELDS, "client_limits",
+                    "models", "read_dirs", "output_dir", "allow_unpriced_inputs", "allow_all_local_references"}
         if not isinstance(values, dict) or values.keys() - expected:
             raise PolicyError("Unknown field or invalid policy.json.")
 
-        def count(name, default, maximum):
-            value = values.get(name, default)
-            if type(value) is not int or not 0 <= value <= maximum:
-                raise PolicyError(f"Invalid {name} limit.")
+        shared = BudgetLimits.parse(values)
+        groups = values.get("client_limits", {})
+        if not isinstance(groups, dict) or groups.keys() - set(CLIENTS):
+            raise PolicyError("Unknown client or invalid client_limits.")
+        clients = {}
+        for client, overrides in groups.items():
+            if not isinstance(overrides, dict) or overrides.keys() - LIMIT_FIELDS.keys():
+                raise PolicyError(f"Invalid budget fields for {client}.")
+            if overrides:
+                clients[client] = BudgetLimits.parse(overrides, ceiling=shared)
+
+        def flag(name):
+            value = values.get(name, False)
+            if type(value) is not bool:
+                raise PolicyError(f"{name} must be a boolean.")
             return value
 
         models = values.get("models", list(cls.models))
@@ -79,13 +128,13 @@ class Policy:
             raise PolicyError("models must be a list of exact model IDs.")
         if not isinstance(roots, list):
             raise PolicyError("read_dirs must be a list of absolute local directories.")
-        allow = values.get("allow_unpriced_inputs", False)
-        if type(allow) is not bool:
-            raise PolicyError("allow_unpriced_inputs must be a boolean.")
-        return cls(money(values.get("per_call_usd", 0)), money(values.get("daily_usd", 0)),
-                   money(values.get("monthly_usd", 0)), count("daily_calls", 0, 100000),
-                   count("max_images", 1, 4), tuple(models), tuple(directory(p) for p in roots),
-                   directory(values["output_dir"]) if "output_dir" in values else None, allow)
+        all_references = flag("allow_all_local_references")
+        if all_references and os.name != "nt":
+            raise PolicyError("Reading references across all local drives requires Windows drive type checks.")
+        return cls(**asdict(shared), models=tuple(models), read_dirs=tuple(directory(p) for p in roots),
+                   output=directory(values["output_dir"]) if "output_dir" in values else None,
+                   allow_unpriced_inputs=flag("allow_unpriced_inputs"),
+                   allow_all_local_references=all_references, client_limits=clients)
 
 
 def directory(value) -> Path:

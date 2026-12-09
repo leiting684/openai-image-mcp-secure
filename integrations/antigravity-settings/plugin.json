@@ -1,0 +1,8 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "openai-image-settings",
+  "displayName": "OpenAI 图像设置",
+  "version": "1.0.0",
+  "description": "在 Antigravity 中管理本机图像服务的共享预算、客户端限额和文件目录。",
+  "license": "MIT"
+}

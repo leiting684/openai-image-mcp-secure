@@ -51,7 +51,8 @@ def load_source_image(raw_path: str, formats: dict[str, tuple[tuple[str, ...], s
     allowed = ", ".join(ext for exts, _ in formats.values() for ext in exts)
     path = Path(raw_path)
     policy = Policy.load()
-    roots = (*policy.read_dirs, policy.output or output_dir())
+    roots = None if policy.allow_all_local_references and formats is SOURCE_FORMATS else (
+        *policy.read_dirs, policy.output or output_dir())
     try:
         with files.source_file(path, roots) as stream:
             if path.suffix.lower() not in {ext for exts, _ in formats.values() for ext in exts}:

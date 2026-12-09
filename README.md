@@ -28,6 +28,12 @@ OpenAI 确认，符合资格且已领取的 Pro API 赠金覆盖绑定组织的 
 
 ## 启用预算和本地目录
 
+Windows 上可在所有者设置中同时编辑「所有客户端共享」和「当前客户端」两栏。每栏支持单次、每日、每月美元额度、每日调用次数和每次图片张数。客户端栏留空会继承共享值，填 0 会停用该项付费容量。修改共享路径会影响三个客户端。保存前，本机窗口会逐项显示差异并等待确认。
+
+- DeepSeek Harness 使用设置中的插件卡。[设置卡](integrations/deepseek-harness/settings/)
+- Antigravity App 使用 Plugins 中的「OpenAI 图像设置」。[插件安装说明](integrations/antigravity-settings/)
+- Amazon Quick 使用本机窗口。双击项目内的 [Open Image Settings.cmd](integrations/amazon-quick/Open%20Image%20Settings.cmd)。
+
 策略位于 `%LOCALAPPDATA%\openai-image-mcp-secure\policy.json`。先审阅 [示例策略](examples/policy.json)，按自己愿意承担的金额调整。下面的命令供所有者启用示例时使用，已存在的策略会保留。
 
 ```powershell
@@ -43,7 +49,7 @@ if (!(Test-Path -LiteralPath $policyFile)) {
 
 新安装默认输出到数据目录下的 `OpenAI Images`。升级时若同一数据目录已存在 `Claude Images`，继续使用旧目录；两目录共存时也优先旧目录。切换目录请显式配置，已有图片保留原位置。可在策略中加入 `"output_dir": "D:\\ImageStudio\\output"`，再通过 `"read_dirs": ["D:\\ImageStudio\\input"]` 授权额外的专用输入目录。输出目录也可供后续修图读取。策略中的输出目录优先于旧版 `IMAGE_OUTPUT_DIR` 和手动保存的目录设置。路径使用实际本机目录，JSON 的反斜杠写两次。
 
-输入与输出目录均须使用本机磁盘，Windows 映射网络盘和 UNC 共享路径会被拒绝。
+在 Windows 上，将 `"allow_all_local_references": true` 写入本机策略后，可以直接用桌面、下载目录、其他本机盘或外接盘上的 PNG、JPEG、WebP 文件作为参考图。传入文件的绝对路径即可。蒙版继续使用已授权目录，结果仍保存到输出目录。Windows 映射网络盘和 UNC 共享路径会被拒绝。
 
 编辑时，参考图与蒙版的图像输入 token 在发送前通常未知。默认策略会拒绝这类编辑。所有者确认接受这项费用不确定性后，可手动设置 `"allow_unpriced_inputs": true`。此时仍需足额预留，输出与文本的可估部分仍受单次上限检查。配置每次调用重新读取。[文件权限与信任范围](SECURITY.md)
 

@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="zh-CN" data-mode="{{mode}}">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenAI 图像设置</title>
+<style>
+  :root { color-scheme: light dark; font: 15px/1.55 "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+  * { box-sizing: border-box; }
+  body { margin: 0; color: var(--color-text-primary, CanvasText); background: var(--color-background-primary, Canvas); }
+  main { max-width: 790px; margin: auto; padding: clamp(20px,5vw,54px) clamp(18px,4vw,40px); }
+  h1 { margin: 0 0 22px; font-size: clamp(26px,4vw,35px); letter-spacing: -.04em; }
+  h2 { margin: 0; font-size: 19px; }
+  p { margin: 5px 0 16px; color: var(--color-text-secondary, GrayText); }
+  section + section { margin-top: 30px; }
+  fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  th, td { padding: 8px 8px; text-align: left; }
+  th { font-size: .92rem; font-weight: 600; }
+  th[scope=row] { font-weight: 400; }
+  th:first-child { padding-left: 0; }
+  td:last-child { padding-right: 0; }
+  thead { border-bottom: 1px solid var(--color-border-secondary, GrayText); }
+  input:not([type=checkbox]), textarea { display: block; width: 100%; padding: 8px 10px; border: 1px solid var(--color-border-secondary, GrayText); border-radius: 6px; background: var(--color-background-primary, Field); color: var(--color-text-primary, FieldText); font: inherit; }
+  textarea { min-height: 82px; resize: vertical; }
+  label { display: block; margin-top: 14px; }
+  .check { display: flex; gap: 8px; align-items: center; }
+  .check input { margin: 0; width: 18px; height: 18px; }
+  .help { font-size: .9rem; margin: 2px 0 6px; }
+  footer { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-top: 24px; }
+  button { padding: 9px 15px; border: 1px solid var(--color-border-secondary, GrayText); border-radius: 6px; color: inherit; background: inherit; font: inherit; cursor: pointer; }
+  button.primary { color: var(--color-text-inverse, Canvas); background: var(--color-text-primary, CanvasText); }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+  #status { margin-top: 10px; }
+  html[data-mode="preview"] #save { display: none; }
+  @media (max-width: 440px) { th, td { padding: 6px 3px; } th:first-child { width: 30%; } }
+</style>
+<main>
+  <h1>OpenAI 图像设置</h1>
+  <form id="editor">
+    <fieldset id="fields" disabled>
+      <section aria-labelledby="limits">
+        <h2 id="limits">调用限额</h2>
+        <p>共享上限对所有客户端生效。{{client}} 一栏留空时沿用共享值，填写后取两者中较低的值。</p>
+        <table><thead><tr><th scope="col">项目</th><th scope="col">共享上限</th><th scope="col">{{client}}</th></tr></thead><tbody id="rows"></tbody></table>
+        <div id="workbuddy-approval" hidden>
+          <label class="check"><input id="auto-generate" type="checkbox" aria-describedby="approval-help">预算内自动生图</label>
+          <p class="help" id="approval-help">切换后单独确认并保存。仅适用于 WorkBuddy 纯文字生图，编辑仍逐次询问。</p>
+        </div>
+      </section>
+      <section aria-labelledby="paths">
+        <h2 id="paths">共享文件路径</h2>
+        <label class="check"><input id="allow" type="checkbox">允许使用所有本地目录中的参考图</label>
+        <label for="dirs">参考图目录</label>
+        <p class="help" id="dirs-help">限制参考图来源时生效，每行填写一个绝对目录。</p>
+        <textarea id="dirs" aria-describedby="dirs-help" spellcheck="false"></textarea>
+        <label for="output">输出目录</label>
+        <p class="help" id="output-help">留空时使用服务默认目录。</p>
+        <input id="output" aria-describedby="output-help" spellcheck="false" autocomplete="off">
+      </section>
+    </fieldset>
+    <footer><button class="primary" id="save" disabled>在本机确认更改</button><button type="button" id="reload" disabled>重新读取</button></footer>
+    <p id="status" role="status" aria-live="polite">正在连接 {{client}}…</p>
+  </form>
+</main>
+<script>
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const preview = document.documentElement.dataset.mode === 'preview';
+  const limits = [
+    ['per_call_usd', '每次费用（USD）'], ['daily_usd', '每日费用（USD）'], ['monthly_usd', '每月费用（USD）'],
+    ['daily_calls', '每日调用次数'], ['max_images', '每次图片张数']
+  ];
+  let revision, busy = true, dirty = false, connected = false, discardPending = false, sequence = 0;
+  let savedAutoGenerate = false;
+  const pending = new Map();
+
+  function post(message) {
+    window.parent.postMessage({jsonrpc: '2.0', ...message}, '*');
+  }
+  function request(method, params, timeout = 20000) {
+    return new Promise((resolve, reject) => {
+      const id = ++sequence;
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error('本机未及时响应。请重新读取设置并核对结果。'));
+      }, timeout);
+      pending.set(id, {resolve, reject, timer});
+      post({id, method, params});
+    });
+  }
+  window.addEventListener('message', ({source, data}) => {
+    if (source !== window.parent || data?.jsonrpc !== '2.0') return;
+    if (data.method === 'ping' && data.id != null) post({id: data.id, result: {}});
+    const item = pending.get(data.id);
+    if (!item || data.method || (!('result' in data) && !data.error)) return;
+    pending.delete(data.id);
+    clearTimeout(item.timer);
+    if (data.error) item.reject(new Error(data.error.message || '宿主调用失败。'));
+    else item.resolve(data.result);
+  });
+  async function call(name, args = {}) {
+    const response = await request('tools/call', {name, arguments: args}, name === 'review_image_settings' ? 310000 : 25000);
+    if (response.isError) throw new Error(response.content?.find(block => block.type === 'text')?.text || '本机设置操作失败。');
+    const view = response._meta?.settingsView ?? response.structuredContent;
+    if (!view) throw new Error('宿主未返回设置数据。请使用本机设置窗口。');
+    return view;
+  }
+  for (const [field, label] of limits) {
+    const row = $('rows').insertRow();
+    const title = document.createElement('th');
+    title.scope = 'row';
+    title.textContent = label;
+    row.append(title);
+    for (const group of ['shared', 'client']) {
+      const input = document.createElement('input');
+      input.id = group + '-' + field;
+      input.setAttribute('aria-label', (group === 'shared' ? '共享上限 ' : '{{client}} ') + label);
+      input.required = group === 'shared';
+      input.autocomplete = 'off';
+      if (field.endsWith('_usd')) {
+        input.inputMode = 'decimal';
+        input.pattern = '[0-9]+([.][0-9]{1,9})?';
+        input.title = '填写非负美元金额，最多九位小数。';
+      } else {
+        input.type = 'number';
+        input.min = '0';
+        input.max = field === 'max_images' ? '4' : '100000';
+        input.step = '1';
+      }
+      if (group === 'client') input.placeholder = '沿用共享';
+      row.insertCell().append(input);
+    }
+  }
+  function controls() {
+    $('fields').disabled = preview || busy || !revision;
+    $('save').disabled = preview || busy || !revision || !dirty;
+    $('reload').disabled = busy;
+    $('reload').textContent = discardPending ? '放弃草稿并读取' : '重新读取';
+  }
+  function fill(data) {
+    $('workbuddy-approval').hidden = '{{client}}' !== 'WorkBuddy' || typeof data.workbuddy_auto_generate !== 'boolean';
+    savedAutoGenerate = data.workbuddy_auto_generate === true;
+    $('auto-generate').checked = savedAutoGenerate;
+    for (const [field] of limits)
+      for (const group of ['shared', 'client']) $(group + '-' + field).value = data[group][field] ?? '';
+    $('allow').checked = data.paths.allow_all_local_references;
+    $('dirs').value = data.paths.read_dirs.join('\n');
+    $('output').value = data.paths.output_dir;
+    revision = data.revision;
+    dirty = false;
+    discardPending = false;
+  }
+  function draft() {
+    const data = {revision, shared: {}, client: {}, paths: {
+      allow_all_local_references: $('allow').checked,
+      read_dirs: $('dirs').value.split(/\r?\n/).map(line => line.trim()).filter(Boolean),
+      output_dir: $('output').value.trim()
+    }};
+    for (const [field] of limits)
+      for (const group of ['shared', 'client']) {
+        const raw = $(group + '-' + field).value;
+        data[group][field] = raw === '' ? null : field.endsWith('_usd') ? raw : Number(raw);
+      }
+    return data;
+  }
+  async function run(operation, message) {
+    busy = true;
+    controls();
+    $('status').textContent = message;
+    try { await operation(); }
+    catch (error) { $('status').textContent = error.message; }
+    finally { busy = false; controls(); }
+  }
+  async function read() {
+    if (!connected) {
+      const host = await request('ui/initialize', {protocolVersion: '2026-01-26', appInfo: {name: 'openai-image-settings', version: '1.0.0'}, appCapabilities: {}});
+      if (['light','dark'].includes(host.hostContext?.theme)) document.documentElement.style.colorScheme = host.hostContext.theme;
+      post({method: 'ui/notifications/initialized', params: {}});
+      connected = true;
+    }
+    fill(await call('read_image_settings'));
+    $('status').textContent = preview ? '已读取本机设置（只读预览）。' : '已读取本机设置。';
+  }
+  $('editor').addEventListener('input', event => {
+    if (event.target.id === 'auto-generate') return;
+    dirty = true; discardPending = false; controls();
+  });
+  $('auto-generate').addEventListener('change', event => {
+    const requested = event.target.checked;
+    event.target.checked = savedAutoGenerate;
+    if (busy || preview || !revision || $('workbuddy-approval').hidden) return;
+    run(async () => {
+      const answer = await call('review_image_settings', {settings: {workbuddy_auto_generate: requested}});
+      const current = await call('read_image_settings');
+      savedAutoGenerate = current.workbuddy_auto_generate === true;
+      $('auto-generate').checked = savedAutoGenerate;
+      $('status').textContent = answer.saved ? '自动生图设置已保存。' : '自动生图设置未更改。';
+    }, '请在本机窗口确认自动生图设置。');
+  });
+  $('reload').addEventListener('click', () => {
+    if (dirty && !discardPending) {
+      discardPending = true;
+      $('status').textContent = '本页有未保存的更改。再次点击可放弃草稿并加载已保存值。';
+      controls();
+      return;
+    }
+    run(read, '正在读取本机设置…');
+  });
+  $('editor').addEventListener('submit', event => {
+    event.preventDefault();
+    if (preview || busy || !dirty || !revision) return;
+    const proposal = draft();
+    run(async () => {
+      const answer = await call('review_image_settings', {settings: proposal});
+      if (answer.saved !== true) { $('status').textContent = '已取消，本页保留了未保存的更改。'; return; }
+      revision = null;
+      dirty = false;
+      await read();
+      $('status').textContent = '更改已保存。';
+    }, '请在本机确认窗口中核对更改。');
+  });
+  run(read, '正在连接 {{client}}…');
+</script>
+</html>

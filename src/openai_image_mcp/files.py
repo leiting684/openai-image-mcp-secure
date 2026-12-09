@@ -38,7 +38,9 @@ def local_path(path: Path) -> Path:
 @contextmanager
 def locked_directory(folder: Path, *, create: bool = False):
     """Pin each component during I/O. Never traverse a junction or symbolic link."""
-    folder = local_path(directory(str(folder)))
+    # An input file may sit directly in a drive root or home directory.
+    # Creating output still requires a dedicated directory.
+    folder = local_path(directory(str(folder)) if create else folder)
     current = Path(folder.anchor)
     with ExitStack() as stack:
         if os.name == "nt":
@@ -79,13 +81,15 @@ def locked_directory(folder: Path, *, create: bool = False):
 
 
 @contextmanager
-def source_file(path: Path, roots: tuple[Path, ...]):
+def source_file(path: Path, roots: tuple[Path, ...] | None):
+    """None permits any local parent, while an empty allowlist permits none."""
     path = local_path(path)
-    roots = tuple(local_path(directory(str(root))) for root in roots)
-    if not any(path.parts[:len(root.parts)] == root.parts for root in roots):
-        raise PolicyError("Image path is outside the allowed directories.")
-    if path in roots:
-        raise PolicyError("The supplied path isn't a file.")
+    if roots is not None:
+        roots = tuple(local_path(directory(str(root))) for root in roots)
+        if not any(path.parts[:len(root.parts)] == root.parts for root in roots):
+            raise PolicyError("Image path is outside the allowed directories.")
+        if path in roots:
+            raise PolicyError("The supplied path isn't a file.")
     with locked_directory(path.parent) as directory_fd:
         if os.name == "nt":
             import msvcrt

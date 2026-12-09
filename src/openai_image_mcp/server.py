@@ -16,7 +16,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from openai_image_mcp import capabilities, images, ledger, models, pricing, settings
 from openai_image_mcp.billing import MeteredImages, api_problem
-from openai_image_mcp.policy import Policy, PolicyError, usd
+from openai_image_mcp.policy import CLIENTS, Policy, PolicyError, canonical_client, usd
 from openai_image_mcp.key import MissingKeyError, resolve_api_key, make_client
 
 # Generation can take up to about two minutes for complex prompts.
@@ -49,6 +49,9 @@ class ImageServer(MCPServer):
                 raise ToolError("Unrecognized image tool argument.")
             if "n" in arguments and type(arguments["n"]) is not int:
                 raise ToolError("n must be a JSON integer.")
+        if CLIENT_LABEL == "workbuddy" and name in ("generate_image", "edit_image"):
+            from .workbuddy_approval import authorize
+            arguments = await authorize(name, arguments)
         return await super().call_tool(name, arguments, context)
 
 
@@ -135,9 +138,12 @@ def _run_image_call(call, requested_model: str | None, open_after: bool, options
         except ValueError:
             raise ToolError('request_id must be a UUID.') from None
     policy = Policy.load()
+    if policy.client_limits and CLIENT_LABEL not in CLIENTS:
+        raise PolicyError("Client budgets require a recognized --client launcher label.")
+    limits = policy.limits_for(CLIENT_LABEL)
     setting = requested_model if requested_model is not None else models.configured_default()[0]
     options.check(None)
-    if options.n > policy.max_images:
+    if options.n > limits.max_images:
         raise PolicyError("Image count exceeds the owner limit.")
     if setting != models.LATEST:
         options.check(setting)
@@ -159,7 +165,7 @@ def _run_image_call(call, requested_model: str | None, open_after: bool, options
             raise last_error
     if options.references is not None and not policy.allow_unpriced_inputs:
         raise PolicyError("Reference input cost is unknown; owner policy blocks this edit.")
-    if setting == models.LATEST and policy.per_call == 0:
+    if setting == models.LATEST and limits.per_call == 0:
         raise PolicyError("Paid calls are disabled. Set a local owner budget.")
     if prepare_inputs is not None:
         call = partial(call, inputs=prepare_inputs())
@@ -389,7 +395,7 @@ def estimate_image_cost(model: str, size: str = "auto", quality: images.Quality 
         raise ToolError("Prompt or reference count is out of range.")
     estimate = pricing.quote(model, size, quality, n, len(prompt.encode("utf-8")) if prompt else 128000,
                              reference_count)
-    decision = ledger.admit("estimate", model, size, quality, n, estimate, None, dry_run=True)
+    decision = ledger.admit("estimate", model, size, quality, n, estimate, CLIENT_LABEL, dry_run=True)
     return {"confidence": "unknown" if estimate.total is None else "estimated",
             "estimated_usd": usd(estimate.total), "output_estimate_usd": usd(estimate.output),
             "basis": estimate.reason, "price_date": pricing.CATALOG["verified_on"],
@@ -416,7 +422,8 @@ def get_cost_summary() -> list[dict]:
 def get_budget_status() -> dict:
     """Read local policy and remaining day/month capacity in UTC; excludes organization credits."""
     policy = Policy.load()
-    return {**ledger.budget(), "output_dir": str(images.output_dir()),
+    return {**ledger.budget(CLIENT_LABEL), "output_dir": str(images.output_dir()),
+            "allow_all_local_references": policy.allow_all_local_references,
             "additional_read_dirs": [str(p) for p in policy.read_dirs],
             "default_model_setting": models.configured_default()[0]}
 
@@ -424,9 +431,9 @@ def get_budget_status() -> dict:
 def main() -> None:
     global CLIENT_LABEL
     parser = argparse.ArgumentParser()
-    parser.add_argument("--client", choices=("antigravity", "amazon_quick", "amazon-quick", "dsh"))
+    parser.add_argument("--client", choices=(*CLIENTS, "amazon-quick"))
     label = parser.parse_args().client
-    CLIENT_LABEL = "amazon_quick" if label == "amazon-quick" else label
+    CLIENT_LABEL = canonical_client(label)
     logging.disable(logging.CRITICAL)  # SDK debug records may contain request options and images.
     server.run("stdio")
 

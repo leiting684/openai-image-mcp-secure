@@ -7,8 +7,48 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from openai_image_mcp import admin, files, ledger, server, settings
 from openai_image_mcp.policy import PolicyError
-from test_budget import MODEL, configure
-from test_images import png_bytes
+from test_budget import MODEL, USAGE, MockEndpoint, configure, install_mock
+from test_images import fake_response, png_bytes
+
+
+@pytest.mark.parametrize("drive_type", [2, 3], ids=["removable", "fixed"])
+def test_reference_from_an_unlisted_folder(monkeypatch, tmp_path, drive_type):
+    monkeypatch.setattr(files, "_get_drive_type", lambda root: drive_type)
+    out = tmp_path / "out"
+    source = tmp_path / "桌面 示例.png"
+    source.write_bytes(png_bytes())
+    configure(output_dir=str(out), allow_unpriced_inputs=True, allow_all_local_references=True)
+    response = fake_response()
+    response.usage = USAGE
+    endpoint = MockEndpoint(response)
+    install_mock(monkeypatch, endpoint)
+
+    assert server.get_budget_status()["allow_all_local_references"] is True
+    with pytest.raises(ToolError, match="outside the allowed directories"):
+        server.edit_image("fixture", [str(source)], mask_path=str(source), model=MODEL)
+    assert not endpoint.calls and not ledger.usage()
+    server.edit_image("fixture", [str(source)], model=MODEL, size="1024x1024", quality="low")
+    assert len(endpoint.calls) == 1 and endpoint.calls[0]["image"][1] == source.read_bytes()
+    assert len(list(out.glob("*.png"))) == 1
+
+
+def test_all_local_references_still_rejects_network_paths(monkeypatch):
+    with pytest.raises(PolicyError, match="local"):
+        with files.source_file(Path("//round3.invalid/share/image.png"), None):
+            pytest.fail("UNC reference accepted")
+    monkeypatch.setattr(files, "_get_drive_type", lambda root: 4)
+    with pytest.raises(PolicyError, match="network"):
+        with files.source_file(Path("Z:/image.png"), None):
+            pytest.fail("Mapped reference accepted")
+
+
+def test_disk_root_is_allowed_as_input_parent_only(tmp_path):
+    root = Path(tmp_path.anchor)
+    with files.locked_directory(root):
+        pass
+    with pytest.raises(PolicyError, match="dedicated"):
+        with files.locked_directory(root, create=True):
+            pytest.fail("Disk root accepted as an output directory")
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows drive types")
 

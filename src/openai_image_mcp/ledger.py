@@ -7,7 +7,7 @@ import uuid
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 
-from .policy import Policy, PolicyError, data_dir, usd
+from .policy import CLIENTS, Policy, PolicyError, canonical_client, data_dir, usd
 from .pricing import CATALOG, Quote
 
 SCHEMA = """
@@ -58,7 +58,7 @@ def utc_now():
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
-def totals(db, now):
+def totals(db, now, client=None):
     # Outstanding holds are charged to available capacity even across a period boundary.
     row = db.execute("""
         SELECT COALESCE(SUM(held),0) held,
@@ -66,42 +66,55 @@ def totals(db, now):
           COALESCE(SUM(CASE WHEN substr(created,1,7)=? THEN COALESCE(reconciled,calculated,0) END),0) month,
           COUNT(CASE WHEN substr(created,1,10)=? AND operation IN ('generate','edit') THEN 1 END) calls,
           COUNT(CASE WHEN status='overrun' THEN 1 END) overruns
-        FROM requests
-    """, (now[:10], now[:7], now[:10])).fetchone()
+        FROM requests WHERE ? IS NULL OR client=? OR (?='amazon_quick' AND client='amazon-quick')
+    """, (now[:10], now[:7], now[:10], client, client, client)).fetchone()
     return dict(row)
 
 
-def denial(policy, totals, model, n, quote):
+def denial(policy, totals, model, n, quote, reservation):
     if model not in policy.models:
         return "Model is outside the owner allowlist."
-    if n < 1 or n > policy.max_images:
-        return "Image count exceeds the per-call limit."
     if quote.planning is None:
         return quote.reason
     if quote.total is None and not policy.allow_unpriced_inputs:
         return "Reference input cost is unknown; owner policy blocks this edit."
     if totals["overruns"]:
         return "A prior call exceeded its reservation. Owner reconciliation is required."
-    if not policy.per_call or quote.planning > policy.per_call:
+    return limit_denial(policy, totals, n, quote.planning, reservation)
+
+
+def limit_denial(limits, totals, n, planning, reservation):
+    if n < 1 or n > limits.max_images:
+        return "Image count exceeds the per-call limit."
+    if not limits.per_call or planning > limits.per_call:
         return "Per-call USD limit exceeded or disabled."
-    if totals["calls"] >= policy.daily_calls:
+    if totals["calls"] >= limits.daily_calls:
         return "Daily call limit reached."
-    if totals["day"] + totals["held"] + policy.per_call > policy.daily:
+    if totals["day"] + totals["held"] + reservation > limits.daily:
         return "Daily USD limit reached."
-    if totals["month"] + totals["held"] + policy.per_call > policy.monthly:
+    if totals["month"] + totals["held"] + reservation > limits.monthly:
         return "Monthly USD limit reached."
     return None
 
 
 def admit(operation, model, size, quality, n, quote: Quote, client, *, dry_run=False, retry_id=None, key_source=None):
+    client = canonical_client(client)
     with database(write=not dry_run) as db:
         policy = Policy.load()
         now = utc_now()
         if retry_id and db.execute("SELECT 1 FROM requests WHERE request_id=?", (retry_id,)).fetchone():
             raise PolicyError(f"Request {retry_id} already exists. Read get_usage before retrying.")
-        reason = denial(policy, totals(db, now), model, n, quote)
+        limits = policy.limits_for(client)
+        reservation = limits.per_call
+        reason = denial(policy, totals(db, now), model, n, quote, reservation)
+        if not reason and policy.client_limits and client not in CLIENTS:
+            reason = "Client budgets require a recognized --client launcher label."
+        if not reason and client in policy.client_limits:
+            local_reason = limit_denial(limits, totals(db, now, client), n, quote.planning, reservation)
+            if local_reason:
+                reason = f"{client}: {local_reason}"
         if dry_run:
-            return {"allowed": reason is None, "budget_reason": reason, "reservation_usd": usd(policy.per_call)}
+            return {"allowed": reason is None, "budget_reason": reason, "reservation_usd": usd(reservation)}
         if reason:
             raise PolicyError(reason)
         request_id = retry_id or str(uuid.uuid4())
@@ -109,7 +122,7 @@ def admit(operation, model, size, quality, n, quote: Quote, client, *, dry_run=F
             (request_id,created,client,operation,model,size,quality,n,price_date,estimate,reserved,held,key_source,status,confidence)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'pending','unknown')""",
                    (request_id, now, client, operation, model, size, quality, n, CATALOG["verified_on"],
-                    quote.total, policy.per_call, policy.per_call, key_source))
+                    quote.total, reservation, reservation, key_source))
         return request_id
 
 
@@ -165,18 +178,27 @@ def summary():
                  **{k + "_usd": usd(r[k]) for k in ("calculated","reconciled","accounted","held")}} for r in rows]
 
 
-def budget():
+def _budget_view(limits, t):
+    return {"per_call_usd": usd(limits.per_call), "daily_usd": usd(limits.daily),
+            "monthly_usd": usd(limits.monthly), "daily_calls": limits.daily_calls, "max_images": limits.max_images,
+            "held_usd": usd(t["held"]), "daily_used_usd": usd(t["day"]), "monthly_used_usd": usd(t["month"]),
+            "daily_available_usd": usd(max(0, limits.daily - t["day"] - t["held"])),
+            "monthly_available_usd": usd(max(0, limits.monthly - t["month"] - t["held"])),
+            "calls_today": t["calls"], "unresolved_overruns": t["overruns"]}
+
+
+def budget(client=None):
     with database() as db:
         now = utc_now()
         p = Policy.load()
-        t = totals(db, now)
-        return {"as_of_utc": now, "per_call_usd": usd(p.per_call), "daily_usd": usd(p.daily),
-                "monthly_usd": usd(p.monthly), "daily_calls": p.daily_calls, "max_images": p.max_images,
-                "allowed_models": list(p.models), "allow_unpriced_inputs": p.allow_unpriced_inputs,
-                "held_usd": usd(t["held"]), "daily_used_usd": usd(t["day"]), "monthly_used_usd": usd(t["month"]),
-                "daily_available_usd": usd(max(0, p.daily-t["day"]-t["held"])),
-                "monthly_available_usd": usd(max(0, p.monthly-t["month"]-t["held"])),
-                "calls_today": t["calls"], "unresolved_overruns": t["overruns"]}
+        shared = _budget_view(p, totals(db, now))
+        client = canonical_client(client)
+        result = {"as_of_utc": now, **shared, "allowed_models": list(p.models),
+                  "allow_unpriced_inputs": p.allow_unpriced_inputs}
+        if client in CLIENTS:
+            result["client_budget"] = {"client": client, "has_overrides": client in p.client_limits,
+                                       **_budget_view(p.limits_for(client), totals(db, now, client))}
+        return result
 
 
 def start_lookup(source, key_source=None):

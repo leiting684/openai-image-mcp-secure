@@ -22,9 +22,20 @@
 
 1. 将模板中的 `C:\Tools\openai-image-mcp-secure` 替换为仓库绝对路径，包括钩子的 `file:///` URI。将 `localRoot` 和 `LOCALAPPDATA` 都填为同一个 Windows 用户的本地应用数据目录。
 2. 把钩子和 MCP 条目合并到 `DSH_HOME/cordis.patch.yml`。已有 `openai_images` 时更新原条目，保留其他插件。服务名须保持 `openai_images`，两个付费工具的审批规则按这个名字匹配。共用一个 DSH_HOME 的入口都会加载这份配置。
-3. 重启 Harness，先调用 `get_budget_status` 验证接入。生图需明确模型、尺寸、质量和数量，审批面板会显示本次报价。批准一次只放行当前调用。参考图成本未知时编辑会被拒绝。钩子或审批服务缺失时，这个 MCP 条目不会注册。
+3. 重启 Harness，先调用 `get_budget_status` 验证接入。生图需明确模型、尺寸、质量和数量，审批面板会显示本次报价。批准一次只放行当前调用。默认拒绝输入成本未知的参考图编辑。所有者在本地策略中开启 `allow_unpriced_inputs` 后，审批面板会列出参考图数量、文字和输出的估算费用、本次预留金额，并提示实际费用可能超过预留。钩子或审批服务缺失时，这个 MCP 条目不会注册。
+
+## 腾讯 WorkBuddy
+
+WorkBuddy 5.12.3 的自定义连接器支持本地 stdio。在项目根目录用 PowerShell 7.4 或更新版本运行 `pwsh -File .\integrations\workbuddy\install.ps1`。安装器添加图像服务和设置服务，保留其他条目。如已有同名但不同配置，会停止并提示冲突。
+
+1. 打开 **专家·技能·连接器 → 连接器 → 自定义连接器**。如果列表还没有更新，在 **添加 MCP** 的配置编辑器中核对两个服务已存在，在 JSON 末尾加一个空格后保存，再返回 MCP 列表。
+2. 首次使用时核对并信任 `openai-images` 和 `openai-image-settings`。图像服务以 `--client workbuddy` 启动。可以用只访问本机的 `get_budget_status` 查看共享额度和 WorkBuddy 专属额度。
+3. 在支持 MCP Apps 的会话中调用 `open_image_settings` 打开设置卡，也可以直接从 Windows 开始菜单打开 **WorkBuddy 图像设置**。专属额度留空表示继承共享值。参考图和输出目录由所有客户端共用，保存前会弹出本机核对窗口。
+4. 默认逐次审批生图和编辑。要省去纯文字生图的服务端弹窗，在 WorkBuddy 图像设置的 **额度 → 预算内自动生图** 勾选后，在本机确认开启。开关单独保存，立即作用于后续请求，两层预算、估价和记账照常执行。取消勾选并确认即可恢复逐次询问。编辑继续展示模型、估价及参考图路径，每次须选择 **仅允许这一次**。首次升级后可在自定义连接器中刷新两个服务，重新打开设置卡或本机窗口。
 
 ## 人工授权与验证范围
+
+Windows 所有者可以在 [Harness 设置卡](../integrations/deepseek-harness/settings/)、[Antigravity 插件页](../integrations/antigravity-settings/) 或 [Quick 设置卡与本机窗口](../integrations/amazon-quick/) 同时调整共享和当前客户端的额度。Quick 提供独立的只读卡片连接器，用于检查当前桌面版本能否内嵌表单。挂在已有桌面进程中的旧版图像服务需要先重新连接以加载新代码。完成升级后，保存策略对下一笔请求生效。如果另一窗口已先行保存，重新读取后再编辑。
 
 MCP Python SDK 2.3.0 提供 elicitation 能力；客户端是否在人机界面展示、是否支持当前协商的协议，需要实际客户端证明。两个客户端的官方本地配置说明没有共同保证这项能力。因此更改预算、扩大目录和人工结算只开放给本机所有者。客户端设置的 Ask 可以作为额外提示。[MCP elicitation](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation)
 

@@ -1,5 +1,11 @@
 # 费用、预算和对账
 
+## 共享额度和客户端额度
+
+顶层额度控制三个客户端的合计消费。`client_limits` 可为 `antigravity`、`amazon_quick` 或 `dsh` 单独设限。例如 `"client_limits": {"amazon_quick": {"daily_usd": "5"}}` 表示 Quick 当天最多占用 5 美元，同时所有客户端合计受顶层每日预算约束。省略的字段继承共享值，0 表示没有可用容量。当前客户端填入比共享上限更大的数值时，共享上限仍生效。
+
+发送前，同一 SQLite 事务核对两组限额，在一个请求 UUID 下预留一次。预留金额取共享和当前客户端两者的较低单次上限。未结清的预留同时占用两组容量；已结算金额按请求归属汇总。历史 `amazon-quick` 和新标签 `amazon_quick` 一同计入 Quick。配置专属额度后，付费请求须通过带已知客户端标签的启动入口。`get_budget_status` 顶层显示合计，`client_budget` 显示当前客户端的额度和用量。`estimate_image_cost` 使用与发送相同的双层准入规则。
+
 ## 调用前
 
 `estimate_image_cost` 在本地使用与发送入口相同的报价、白名单、预算和计数规则。预估结果反映查询当时的容量，发送时会在独立事务内重新检查。金额全部为 USD，SQLite 使用整数 nano-USD。
