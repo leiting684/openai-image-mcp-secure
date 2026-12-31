@@ -51,6 +51,7 @@ try {
   assert.equal((await post(snapshot, 'text/plain')).status, 415)
   assert.equal((await post({ ...snapshot, revision: 'stale' })).status, 400)
   assert.equal((await post({ ...snapshot, command: 'ignored' })).status, 400)
+  assert.equal((await post({ open_reservations: true, usd: '0' })).status, 400)
   const unchanged = await post(snapshot)
   assert.equal(unchanged.status, 200, await unchanged.clone().text())
   assert.deepEqual(await unchanged.json(), { saved: false })

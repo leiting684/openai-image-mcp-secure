@@ -29,6 +29,8 @@ def fixture_server(surface):
         assert client == ("amazon_quick" if surface.startswith("quick") else surface)
         if action == "read":
             return FIXTURE
+        if action == "review" and data == {"open_reservations": True}:
+            return {"opened": True}
         assert action == "review" and data == FIXTURE
         return {"saved": False}
 
@@ -72,6 +74,8 @@ async def check(live_read):
         assert view == FIXTURE
         response = await app.call_tool("review_image_settings", {"settings": view})
         assert response.structured_content == {"saved": False}
+        manager = await app.call_tool("review_image_settings", {"settings": {"open_reservations": True}})
+        assert manager.structured_content == {"opened": True}
     print("Passed: plain CLI exclusion, Desktop app metadata, HTML resource, fixture read and cancelled review.")
 
     if live_read:

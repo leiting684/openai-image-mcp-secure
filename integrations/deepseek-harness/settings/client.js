@@ -87,6 +87,22 @@ window.__ModuleLoader__.load({
         return () => pending.current?.abort()
       }, [])
 
+      async function openReservations() {
+        if (busy) return
+        setBusy(true)
+        try {
+          const result = await request({
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ open_reservations: true }),
+          })
+          setStatus(result.opened ? '请在本机预占管理窗口核对账单。' : '无法启动预占管理。')
+        } catch (error) {
+          setStatus(error.message)
+        } finally {
+          setBusy(false)
+        }
+      }
+
       async function save(event) {
         event.preventDefault()
         if (busy || !data || !dirty) return
@@ -129,6 +145,7 @@ window.__ModuleLoader__.load({
                 defaultValue: data.paths.output_dir })))),
         h('div', { style: { display: 'flex', gap: '0.6rem', flexWrap: 'wrap' } },
           data && h('button', { type: 'submit', disabled: busy || !dirty }, '核对并保存'),
+          h('button', { type: 'button', disabled: busy, onClick: openReservations }, '预占管理'),
           h('button', { type: 'button', disabled: busy, onClick: () => read() }, dirty ? '放弃编辑并重新读取' : '重新读取')),
         h('div', { role: 'status', 'aria-live': 'polite' }, status))
     }

@@ -6,6 +6,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 from copy import deepcopy
 from pathlib import Path
@@ -209,6 +210,21 @@ def review(client, proposal, parent=None):
     return True
 
 
+def review_request(client, proposal):
+    # Only the local window can select a UUID and enter an amount. It may outlive
+    # the settings card's RPC timeout while the owner checks the platform bill.
+    if isinstance(proposal, dict) and set(proposal) == {"open_reservations"}:
+        if proposal["open_reservations"] is not True or client not in CLIENTS:
+            raise PolicyError("预占管理请求无效。")
+        subprocess.Popen(
+            [sys.executable, "-I", "-B", "-m", "openai_image_mcp.reservations"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        return {"opened": True}
+    return {"saved": review(client, proposal)}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client", choices=CLIENTS, required=True)
@@ -225,7 +241,7 @@ def main(argv=None):
             if len(encoded) > MAX_PROPOSAL_BYTES:
                 raise PolicyError("提交的设置超出大小限制。")
             proposal = json.loads(encoded.decode("utf-8-sig"), object_pairs_hook=_unique_keys)
-            result = {"saved": review(args.client, proposal)}
+            result = review_request(args.client, proposal)
         print(json.dumps(result))
         return 0
     except (PolicyError, ValueError, OSError, RuntimeError, ImportError) as error:

@@ -137,14 +137,54 @@ def received(request_id, usage, calculated, provider_id):
                     calculated, calculated, calculated, calculated, request_id))
 
 
+def failed(request_id, reason, provider_id, *, rejected):
+    """Record the failure and its budget decision in the same transaction."""
+    with database(True) as db:
+        updated = db.execute("""UPDATE requests SET error=?, provider_id=?, delivery=?,
+            status=CASE WHEN ? THEN 'rejected' ELSE status END,
+            held=CASE WHEN ? THEN 0 ELSE held END,
+            confidence=CASE WHEN ? THEN 'parameter_rejected' ELSE confidence END
+            WHERE request_id=? AND status='pending' AND delivery IS NULL""",
+            (reason, provider_id, "rejected" if rejected else "unconfirmed",
+             rejected, rejected, rejected, request_id))
+        if not updated.rowcount:
+            raise PolicyError(f"Request {request_id} changed. Check get_usage before retrying.")
+
+
 def outcome(request_id, *, error=None, delivery=None):
     with database(True) as db:
         db.execute("""UPDATE requests SET error=COALESCE(?,error), delivery=COALESCE(?,delivery)
                       WHERE request_id=?""", (error, delivery, request_id))
 
 
-def reconcile(request_id, amount):
+_UNRESOLVED = """SELECT request_id, created, client, operation, model, size, quality, n,
+    held, reserved, calculated, status, delivery, error, provider_id
+    FROM requests WHERE status IN ('pending','review','overrun')"""
+
+
+def unresolved():
+    """List all unresolved rows, including holds older than the usage page."""
+    root = data_dir()
+    path = root / "usage.sqlite3"
+    if not path.is_file():
+        return []
+    with connection_slot(root), closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        return [dict(row) for row in db.execute(_UNRESOLVED + " ORDER BY created DESC, request_id")]
+
+
+def can_review(row):
+    # A bare pending row could be in flight. A clock-based expiry cannot prove completion.
+    return row["status"] in ("review", "overrun") or (
+        row["status"] == "pending" and row["delivery"] == "unconfirmed")
+
+
+def reconcile(request_id, amount, *, expected=None):
     with database(True) as db:
+        if expected is not None:
+            row = db.execute(_UNRESOLVED + " AND request_id=?", (request_id,)).fetchone()
+            if row is None or dict(row) != expected or not can_review(row):
+                raise PolicyError("记录仍在处理或已发生变化，请刷新列表后重新核对。")
         updated = db.execute("""UPDATE requests SET reconciled=?, held=0, status='reconciled',
             confidence='owner_verified' WHERE request_id=? AND status IN ('pending','review','overrun')""",
                              (amount, request_id))

@@ -111,6 +111,8 @@ def _count(text):
 
 
 def window(client):
+    from . import reservations
+
     state = settings.read(client)
     name = CLIENT_NAMES[client]
     dialog = _dialog(f"{name} · OpenAI 图像设置")
@@ -239,6 +241,7 @@ def window(client):
     footer = ttk.Frame(panel)
     footer.pack(fill="x", pady=(12, 0))
     ttk.Button(footer, text="重新读取", command=reload_settings).pack(side="left")
+    ttk.Button(footer, text="预占管理", command=lambda: reservations.window(dialog)).pack(side="left", padx=8)
     ttk.Button(footer, text="核对更改…", command=submit).pack(side="right")
     ttk.Button(footer, text="关闭", command=dialog.destroy).pack(side="right", padx=8)
     dialog.mainloop()

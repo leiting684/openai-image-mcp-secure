@@ -44,6 +44,8 @@ def test_inline_card(surface):
             with pytest.raises(MCPError):
                 await session.call_tool("read_image_settings", {"client": "dsh"})
             if surface != "quick-preview":
+                manager = await session.call_tool("review_image_settings", {"settings": {"open_reservations": True}})
+                assert not manager.is_error and manager.structured_content == {"opened": True}
                 refused = await session.call_tool("review_image_settings", {"settings": FIXTURE})
                 assert not refused.is_error and refused.structured_content == {"saved": False}
             else:

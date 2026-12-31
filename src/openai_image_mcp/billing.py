@@ -23,6 +23,32 @@ def api_problem(err):
     return "OpenAI connection or response failed; verify the request before retrying."
 
 
+def parameter_rejection(err):
+    """Only recognize an explicit input validation error, never free-form text."""
+    if not isinstance(err, openai.BadRequestError) or err.status_code != 400:
+        return None
+    # The SDK unwraps "error". Check the whole envelope for other data such as usage.
+    try:
+        payload = err.response.json()
+    except (ValueError, RuntimeError):
+        return None
+    if not isinstance(payload, dict) or set(payload) != {"error"}:
+        return None
+    error = payload["error"]
+    if not isinstance(error, dict) or error.keys() - {"message", "type", "param", "code"}:
+        return None
+    if error.get("type") != "invalid_request_error":
+        return None
+    code, param = error.get("code"), error.get("param")
+    if code not in ("invalid_value", "invalid_type", "unknown_parameter", "missing_required_parameter",
+                    "unsupported_parameter", "unsupported_value", "invalid_enum_value"):
+        return None
+    if param not in ("model", "prompt", "size", "quality", "n", "background", "output_format",
+                     "input_fidelity", "image", "mask", "output_compression", "response_format"):
+        return None
+    return f"OpenAI rejected parameter {param} (HTTP 400, {code})."
+
+
 @dataclass
 class MeteredImages:
     client: object
@@ -43,9 +69,12 @@ class MeteredImages:
         try:
             response = endpoint(**kwargs, extra_headers={"X-Client-Request-Id": self.request_id})
         except openai.APIError as err:
-            reason = api_problem(err)
-            ledger.outcome(self.request_id, error=reason, delivery="unconfirmed")
-            raise PolicyError(f"{reason} Request {self.request_id} remains reserved.") from None
+            rejection = parameter_rejection(err)
+            reason = rejection or api_problem(err)
+            provider_id = safe_provider_id(getattr(err, "request_id", None))
+            ledger.failed(self.request_id, reason, provider_id, rejected=rejection is not None)
+            result = "reservation released" if rejection else "remains reserved"
+            raise PolicyError(f"{reason} Request {self.request_id} {result}.") from None
         self.response_received = True
         usage = getattr(response, "usage", None)
         if hasattr(usage, "model_dump"):
